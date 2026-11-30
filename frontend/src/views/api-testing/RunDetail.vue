@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api'
@@ -8,7 +8,7 @@ import { pollRequestConfig } from '@/utils/polling'
 import { useUserStore } from '@/stores/useUserStore'
 import ResultPanel from '@/components/api-testing/ResultPanel.vue'
 import AiFailureExplanation from '@/components/api-testing/AiFailureExplanation.vue'
-const route = useRoute(), router = useRouter(), user = useUserStore(), run = ref(null), expanded = ref([]), loading = ref(true), loadError = ref(''), stopping = ref(false), downloading = ref(false)
+const route = useRoute(), router = useRouter(), user = useUserStore(), run = ref(null), expanded = ref([]), loading = ref(true), loadError = ref(''), stopping = ref(false), downloading = ref(false), rerunning = ref(false)
 let timer, alive = true
 const failure = computed(()=>failureSummary(run.value))
 const sources = computed(()=>run.value?.snapshot?.steps || run.value?.steps || [])
@@ -39,12 +39,43 @@ async function stop() {
   try { await ElMessageBox.confirm('停止发送后续请求。已经发送的业务请求可能已生效，不能回滚。', '中止接口运行', { type: 'warning' }); await api.apiTesting.post(`/runs/${run.value.id}/cancel`); ElMessage.success('已请求中止') }
   catch (err) { if (!['cancel','close'].includes(err)) ElMessage.error(apiError(err)) } finally {stopping.value=false}
 }
+async function rerun() {
+  if (rerunning.value || !run.value?.scenario_id || activeStatus(run.value.status)) return
+  try {
+    await ElMessageBox.confirm(`确定使用环境「${run.value.env_name || '默认环境'}」重新运行场景「${run.value.scenario_name}」？`, '重新运行接口场景', {
+      type: 'info',
+      confirmButtonText: '立即运行',
+      cancelButtonText: '取消',
+    })
+  } catch {
+    return
+  }
+  rerunning.value = true
+  try {
+    const { data } = await api.apiTesting.rerunRun(run.value.id)
+    ElMessage.success('已提交重新运行')
+    if (data?.id) router.push(`/execution/reports/api/${data.id}`)
+  } catch (err) {
+    ElMessage.error(apiError(err))
+  } finally {
+    rerunning.value = false
+  }
+}
 async function download() { if(downloading.value||!run.value)return;downloading.value=true;try { await downloadReport(api.apiTesting, run.value.id) } catch (err) { ElMessage.error(apiError(err)) } finally {downloading.value=false} }
+watch(() => route.params.id, (nextId, prevId) => {
+  if (!nextId || nextId === prevId) return
+  clearTimeout(timer)
+  run.value = null
+  expanded.value = []
+  followedFailure = null
+  loading.value = true
+  load()
+})
 onMounted(load)
 onBeforeUnmount(() => { alive = false; clearTimeout(timer) })
 </script>
 <template>
-  <div v-loading="loading" class="api-report ad-page"><header class="ad-page-header"><el-button @click="router.push('/execution/reports?tab=api')">报告中心</el-button><h2>接口测试报告</h2><span class="spacer" /><el-button v-if="run && activeStatus(run.status) && (user.isAdmin || user.userInfo?.id === run.executor_id)" type="danger" plain :loading="stopping" @click="stop">中止运行</el-button><el-button v-if="run" :loading="downloading" @click="download">下载 HTML 报告</el-button></header>
+  <div v-loading="loading" class="api-report ad-page"><header class="ad-page-header"><el-button @click="router.push('/execution/reports?tab=api')">报告中心</el-button><h2>接口测试报告</h2><span class="spacer" /><el-button v-if="run && !activeStatus(run.status) && run.scenario_id" type="primary" plain :loading="rerunning" @click="rerun">重新运行</el-button><el-button v-if="run && activeStatus(run.status) && (user.isAdmin || user.userInfo?.id === run.executor_id)" type="danger" plain :loading="stopping" @click="stop">中止运行</el-button><el-button v-if="run" :loading="downloading" @click="download">下载 HTML 报告</el-button></header>
     <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" class="load-error"><template #default><el-button link @click="load">重新加载</el-button></template></el-alert>
     <el-empty v-if="!loading&&!run&&!loadError" description="未找到这份报告" />
     <main v-if="run"><section class="summary"><div class="title"><h1>{{ run.scenario_name }}</h1><el-tag size="large" :type="statusType(run.status)">{{ statusLabel(run.status) }}</el-tag></div><p v-if="run.snapshot?.description" class="scenario-note">{{ run.snapshot.description }}</p><p>{{ run.env_name }} · {{ run.executor_name }} · {{ run.task_id ? '定时执行' : '手动执行' }} · 配置 v{{ run.snapshot.version }}</p><div class="stats"><div><b>{{ run.summary.total }}</b><span>总步骤</span></div><div><b class="pass">{{ run.summary.passed }}</b><span>通过</span></div><div><b class="fail">{{ run.summary.failed }}</b><span>失败</span></div><div><b>{{ run.summary.skipped }}</b><span>跳过</span></div><div><b>{{ (run.duration_ms / 1000).toFixed(2) }}<small> s</small></b><span>总耗时</span></div></div><p>开始：{{ (run.started_at || run.created_at)?.replace('T',' ').slice(0,19) }} · 飞书通知：{{ notificationLabels[run.notification_status] }}<span v-if="run.notification_error">（{{ run.notification_error }}）</span></p><el-alert v-for="warning in run.warnings||[]" :key="warning" :title="warning" type="warning" :closable="false" /><el-alert v-if="failure" :title="failure" type="error" :closable="false" /><div v-if="firstFailure||failure" class="failure-actions"><AiFailureExplanation :run-id="run.id" @jump-step="jump" /><el-button v-if="firstFailure" type="primary" plain @click="jump(firstFailure.step_id)">查看失败步骤</el-button><el-button v-if="run.scenario_id&&firstFailure" @click="editStep(firstFailure.step_id)">返回场景并定位此步骤</el-button></div></section>

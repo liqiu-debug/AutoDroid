@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional
 from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 from sqlalchemy import update
 from sqlmodel import Session, select
 
@@ -85,6 +86,10 @@ class _FluencyRuntime:
 
 _fluency_runtimes: Dict[int, _FluencyRuntime] = {}
 _startup_task_ids: set[int] = set()
+_fastbot_runtimes: Dict[int, tuple] = {}
+_fastbot_cancel_requested: set[int] = set()
+_fastbot_runtimes_lock = threading.Lock()
+ACTIVE_FASTBOT_DELETE_STATUSES = {"RUNNING", "QUEUED", "PENDING", "CLAIMED"}
 
 
 def _is_desktop_usb_ios_device(device: Device) -> bool:
@@ -452,12 +457,67 @@ def _load_report_summary_map(session: Session) -> Dict[int, Optional[str]]:
     return {task_id: summary for task_id, summary in rows}
 
 
-def _task_matches_keyword(task: FastbotTask, keyword: str) -> bool:
+def _load_device_name_map(session: Session) -> Dict[str, str]:
+    devices = session.exec(select(Device)).all()
+    names: Dict[str, str] = {}
+    for dev in devices:
+        parts = [
+            str(getattr(dev, "custom_name", "") or "").strip(),
+            str(getattr(dev, "market_name", "") or "").strip(),
+            str(getattr(dev, "model", "") or "").strip(),
+            str(getattr(dev, "serial", "") or "").strip(),
+        ]
+        names[dev.serial] = " ".join(part for part in parts if part)
+    return names
+
+
+def _task_matches_keyword(
+    task: FastbotTask,
+    keyword: str,
+    device_names: Optional[Dict[str, str]] = None,
+) -> bool:
     lowered = keyword.lower()
-    return (
-        lowered in str(task.package_name or "").lower()
-        or lowered in str(task.device_serial or "").lower()
-    )
+    if lowered in str(task.package_name or "").lower():
+        return True
+    if lowered in str(task.device_serial or "").lower():
+        return True
+    if device_names:
+        resolved = device_names.get(task.device_serial, "")
+        if lowered in resolved.lower():
+            return True
+    return False
+
+
+def _task_matches_status(task_status: Optional[str], filter_status: Optional[str]) -> bool:
+    normalized_filter = str(filter_status or "").strip().upper()
+    if not normalized_filter or normalized_filter == "ALL":
+        return True
+    normalized_status = str(task_status or "").strip().upper()
+    if normalized_filter in {"COMPLETED", "PASS"}:
+        return normalized_status == "COMPLETED"
+    if normalized_filter in {"FAILED", "FAIL"}:
+        return normalized_status in {"FAILED", "FAIL", "ERROR"}
+    if normalized_filter in {"ABORTED", "CANCELLED"}:
+        return normalized_status in {"ABORTED", "CANCELLED"}
+    if normalized_filter == "RUNNING":
+        return normalized_status in {"RUNNING", "PENDING", "QUEUED", "CLAIMED"}
+    return normalized_status == normalized_filter
+
+
+def _build_fastbot_task_read(
+    task: FastbotTask,
+    summary_text: Optional[str],
+    *,
+    report_ready: bool,
+) -> Dict[str, Any]:
+    summary = _safe_load_summary_text(summary_text)
+    with _fastbot_runtimes_lock:
+        cancel_requested = task.id in _fastbot_cancel_requested
+    data = dump_model(task)
+    data["report_ready"] = report_ready
+    data["session_type"] = summary.get("session_type")
+    data["cancel_requested"] = cancel_requested
+    return data
 
 
 def _build_startup_task_read(
@@ -491,22 +551,111 @@ def list_tasks(
     skip: int = 0,
     limit: int = 50,
     keyword: Optional[str] = None,
+    status: Optional[str] = None,
     session: Session = Depends(get_session),
 ):
-    """分页获取智能探索任务历史（排除冷热启动任务），keyword 匹配包名或设备序列号"""
+    """分页获取智能探索任务历史（排除冷热启动任务），keyword 匹配包名/设备序列号/设备名称"""
     tasks = session.exec(select(FastbotTask).order_by(FastbotTask.id.desc())).all()
     summary_by_task = _load_report_summary_map(session)
+    device_names = _load_device_name_map(session) if keyword else None
 
     filtered = [
         task for task in tasks
         if task.id not in _startup_task_ids
         and not _is_startup_summary_text(summary_by_task.get(task.id))
-        and (not keyword or _task_matches_keyword(task, keyword))
+        and _task_matches_status(task.status, status)
+        and (not keyword or _task_matches_keyword(task, keyword, device_names))
+    ]
+    page_items = [
+        _build_fastbot_task_read(
+            task,
+            summary_by_task.get(task.id),
+            report_ready=task.id in summary_by_task,
+        )
+        for task in filtered[skip:skip + limit]
     ]
     return PaginatedFastbotTaskRead(
         total=len(filtered),
-        items=filtered[skip:skip + limit],
+        items=page_items,
     )
+
+
+class BatchDeleteFastbotTasksRequest(BaseModel):
+    task_ids: List[int] = []
+
+
+def _delete_fastbot_task_record(
+    session: Session,
+    task: FastbotTask,
+    startup_command: Any,
+) -> None:
+    report = session.exec(
+        select(FastbotReport).where(FastbotReport.task_id == task.id)
+    ).first()
+    if report:
+        session.delete(report)
+    if startup_command:
+        session.delete(startup_command)
+        session.flush()
+    session.delete(task)
+
+
+@router.post("/tasks/batch-delete")
+def batch_delete_tasks(
+    payload: BatchDeleteFastbotTasksRequest,
+    session: Session = Depends(get_session),
+    current_user: User = Depends(deps.get_current_user),
+):
+    from backend.startup_dispatch import execution_for_task
+
+    task_ids = list(dict.fromkeys(int(tid) for tid in (payload.task_ids or []) if tid))
+    if not task_ids:
+        raise HTTPException(status_code=400, detail="请至少选择一条报告记录")
+
+    tasks = session.exec(select(FastbotTask).where(FastbotTask.id.in_(task_ids))).all()
+    if not tasks:
+        raise HTTPException(status_code=404, detail="未找到可删除的报告记录")
+
+    deletable = []
+    skipped_running = 0
+    skipped_forbidden = 0
+    for task in tasks:
+        startup_command = execution_for_task(session, task.id)
+        if startup_command:
+            if current_user.role != "admin" and startup_command.owner_id != current_user.id:
+                skipped_forbidden += 1
+                continue
+            reserved = session.exec(
+                select(Device).where(Device.lease_task_id == f"startup:{task.id}")
+            ).first()
+            if reserved:
+                skipped_running += 1
+                continue
+        if str(task.status or "").upper() in ACTIVE_FASTBOT_DELETE_STATUSES:
+            skipped_running += 1
+            continue
+        deletable.append((task, startup_command))
+
+    if not deletable:
+        if skipped_forbidden and not skipped_running:
+            raise HTTPException(status_code=403, detail="没有权限删除所选报告")
+        raise HTTPException(status_code=400, detail="所选报告均在运行中或暂无法删除")
+
+    deleted_ids = []
+    for task, startup_command in deletable:
+        _delete_fastbot_task_record(session, task, startup_command)
+        deleted_ids.append(task.id)
+    session.commit()
+
+    for tid in deleted_ids:
+        _delete_fastbot_artifacts_dir(tid)
+
+    return {
+        "success": True,
+        "deleted_count": len(deleted_ids),
+        "skipped_running_count": skipped_running,
+        "skipped_forbidden_count": skipped_forbidden,
+    }
 
 
 @router.get("/tasks/{task_id}", response_model=FastbotTaskRead)
@@ -539,22 +688,98 @@ def delete_task(
         reserved = session.exec(select(Device).where(Device.lease_task_id == f"startup:{task_id}")).first()
         if reserved:
             raise HTTPException(409, "执行节点尚未确认停止，请恢复客户端同步后再删除")
-    if task.status in {"RUNNING", "QUEUED", "PENDING"}:
+    if str(task.status or "").upper() in ACTIVE_FASTBOT_DELETE_STATUSES:
         raise HTTPException(status_code=400, detail="运行中的任务无法删除")
 
-    report = session.exec(
-        select(FastbotReport).where(FastbotReport.task_id == task_id)
-    ).first()
-    if report:
-        session.delete(report)
-    if startup_command:
-        session.delete(startup_command)
-        session.flush()
-
-    session.delete(task)
+    _delete_fastbot_task_record(session, task, startup_command)
     session.commit()
     _delete_fastbot_artifacts_dir(task_id)
     return {"success": True}
+
+
+@router.post("/tasks/{task_id}/stop")
+def stop_fastbot_task(
+    task_id: int,
+    session: Session = Depends(get_session),
+    current_user: User = Depends(deps.get_current_user),
+):
+    from backend import startup_dispatch as dispatch
+
+    task = session.get(FastbotTask, task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+
+    startup_command = dispatch.execution_for_task(session, task_id)
+    if startup_command:
+        dispatch.cancel_command(session, startup_command, current_user)
+        return {
+            "success": True,
+            "id": task.id,
+            "status": task.status,
+            "cancel_requested": True,
+            "message": "已发送取消信号",
+        }
+
+    deps.ensure_owner_or_admin(task.executor_id, current_user, "仅执行人或管理员可以中止任务")
+
+    runtime = _fluency_runtimes.get(task_id)
+    if runtime and runtime.loop and runtime.stop_event:
+        runtime.loop.call_soon_threadsafe(runtime.stop_event.set)
+        return {
+            "success": True,
+            "id": task.id,
+            "status": task.status,
+            "cancel_requested": True,
+            "message": "已发送结束录制信号",
+        }
+
+    normalized_status = str(task.status or "").upper()
+    if normalized_status not in ACTIVE_FASTBOT_DELETE_STATUSES:
+        return {
+            "success": True,
+            "id": task.id,
+            "status": task.status,
+            "cancel_requested": False,
+        }
+
+    with _fastbot_runtimes_lock:
+        live = _fastbot_runtimes.get(task_id)
+        if live:
+            _fastbot_cancel_requested.add(task_id)
+    if live:
+        loop, cancel_event = live
+        loop.call_soon_threadsafe(cancel_event.set)
+        return {
+            "success": True,
+            "id": task.id,
+            "status": task.status,
+            "cancel_requested": True,
+            "message": "已发送中止信号，正在回收设备与已采集数据",
+        }
+
+    task.status = "ABORTED"
+    task.finished_at = task.finished_at or datetime.now()
+    session.add(task)
+    _unlock_device(task.device_serial)
+    leased_device = session.exec(
+        select(Device).where(Device.lease_task_id == f"fastbot:{task_id}")
+    ).first()
+    if leased_device:
+        leased_device.lease_task_id = None
+        leased_device.lease_kind = None
+        leased_device.lease_acquired_at = None
+        if str(leased_device.status or "").upper() in {"BUSY", "FASTBOT_RUNNING"}:
+            leased_device.status = "IDLE"
+        leased_device.updated_at = datetime.now()
+        session.add(leased_device)
+    session.commit()
+    return {
+        "success": True,
+        "id": task.id,
+        "status": "ABORTED",
+        "cancel_requested": False,
+        "message": "已中止任务并释放设备",
+    }
 
 
 @router.get("/reports/{task_id}", response_model=FastbotReportRead)
@@ -896,14 +1121,16 @@ def list_startup_tasks(
     skip: int = 0,
     limit: int = 20,
     keyword: Optional[str] = None,
+    status: Optional[str] = None,
     session: Session = Depends(get_session),
     current_user: User = Depends(deps.get_current_user),
 ):
-    """分页获取冷热启动任务，keyword 匹配包名或设备序列号"""
+    """分页获取冷热启动任务，keyword 匹配包名/设备序列号/设备名称"""
     from backend import startup_dispatch as dispatch
     dispatch.reap_commands(session)
     tasks = session.exec(select(FastbotTask).order_by(FastbotTask.id.desc())).all()
     summary_by_task = _load_report_summary_map(session)
+    device_names = _load_device_name_map(session) if keyword else None
 
     matched: List[FastbotTask] = []
     for task in tasks:
@@ -914,7 +1141,9 @@ def list_startup_tasks(
         )
         if not is_startup:
             continue
-        if keyword and not _task_matches_keyword(task, keyword):
+        if not _task_matches_status(task.status, status):
+            continue
+        if keyword and not _task_matches_keyword(task, keyword, device_names):
             continue
         matched.append(task)
 
@@ -1125,6 +1354,9 @@ async def _execute_fastbot_async(
         if not task:
             return
         serial = task.device_serial
+        if str(task.status or "").upper() == "ABORTED":
+            _unlock_device(serial)
+            return
         pkg = task.package_name
         dur = task.duration
         throt = task.throttle
@@ -1137,6 +1369,12 @@ async def _execute_fastbot_async(
             task.status = "RUNNING"
         session.add(task)
         session.commit()
+
+    cancel_event = asyncio.Event()
+    with _fastbot_runtimes_lock:
+        _fastbot_runtimes[task_id] = (asyncio.get_running_loop(), cancel_event)
+        if task_id in _fastbot_cancel_requested:
+            cancel_event.set()
 
     try:
         lease = await asyncio.to_thread(
@@ -1165,6 +1403,7 @@ async def _execute_fastbot_async(
             pct_motion=ew.get("pct_motion", 30),
             pct_syskeys=ew.get("pct_syskeys", 5),
             pct_majornav=ew.get("pct_majornav", 15),
+            cancel_event=cancel_event,
         )
 
         with SQLSession(engine) as session:
@@ -1173,7 +1412,13 @@ async def _execute_fastbot_async(
                 return
 
             summary = result.get("summary", {})
-            task.status = "COMPLETED"
+            with _fastbot_runtimes_lock:
+                was_cancelled = bool(
+                    result.get("cancelled")
+                    or cancel_event.is_set()
+                    or task_id in _fastbot_cancel_requested
+                )
+            task.status = "ABORTED" if was_cancelled else "COMPLETED"
             task.finished_at = datetime.now()
             task.total_crashes = summary.get("total_crashes", 0)
             task.total_anrs = summary.get("total_anrs", 0)
@@ -1191,7 +1436,7 @@ async def _execute_fastbot_async(
             session.add(report)
             session.commit()
 
-        logger.info(f"Fastbot 任务 #{task_id} 执行完成")
+        logger.info(f"Fastbot 任务 #{task_id} 执行完成 (status={task.status})")
 
     except Exception as e:
         logger.error(f"Fastbot 任务 #{task_id} 执行失败: {e}")
@@ -1203,6 +1448,9 @@ async def _execute_fastbot_async(
                 session.add(task)
                 session.commit()
     finally:
+        with _fastbot_runtimes_lock:
+            _fastbot_runtimes.pop(task_id, None)
+            _fastbot_cancel_requested.discard(task_id)
         if lease:
             try:
                 await asyncio.to_thread(lease.release)

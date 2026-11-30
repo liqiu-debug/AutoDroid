@@ -1,11 +1,12 @@
 <script setup>
 import { h, ref, onMounted, computed } from 'vue'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
-import { UploadFilled, Download, Delete, Box, Cellphone } from '@element-plus/icons-vue'
+import { UploadFilled, Cellphone, Refresh, Search, Upload } from '@element-plus/icons-vue'
 import api from '@/api'
 import { useClientApp } from '@/composables/useClientApp'
 import { createProgressNotice, formatDownloadProgress } from '@/utils/progressNotice'
 import { packageSizeHint } from '@/utils/appUpdate'
+import PageHeader from '@/components/PageHeader.vue'
 
 const CHUNK_SIZE = 20 * 1024 * 1024
 const MAX_CHUNK_RETRIES = 2
@@ -22,6 +23,8 @@ const loading = ref(false)
 const total = ref(0)
 const currentPage = ref(1)
 const pageSize = ref(20)
+const searchKeyword = ref('')
+const platformFilter = ref('all')
 
 // 安装弹窗
 const installDialogVisible = ref(false)
@@ -73,6 +76,30 @@ const uploadChunkLabel = computed(() => (
 
 // ==================== 方法 ====================
 
+// 桌面包（windows/macos）：无对应设备可推送，隐藏「安装」入口；下载扩展按平台映射
+const isDesktopPackage = (row) => ['windows', 'macos'].includes((row?.platform || '').toLowerCase())
+const platformLabel = (platform) => ({ ios: 'iOS', android: 'Android', windows: 'Windows', macos: 'macOS' }[(platform || 'android').toLowerCase()] || platform)
+
+const filteredPackages = computed(() => {
+  const kw = searchKeyword.value.trim().toLowerCase()
+  return packages.value.filter((row) => {
+    const plat = (row?.platform || 'android').toLowerCase()
+    if (platformFilter.value === 'android' && plat !== 'android') return false
+    if (platformFilter.value === 'ios' && plat !== 'ios') return false
+    if (platformFilter.value === 'desktop' && !isDesktopPackage(row)) return false
+    if (!kw) return true
+    const fields = [row.app_name, row.package_name, row.version_name, row.changelog]
+    return fields.some(val => String(val || '').toLowerCase().includes(kw))
+  })
+})
+
+const hasActiveFilter = computed(() => Boolean(searchKeyword.value.trim()) || platformFilter.value !== 'all')
+
+const resetFilters = () => {
+  searchKeyword.value = ''
+  platformFilter.value = 'all'
+}
+
 /** 加载安装包列表 */
 const fetchPackages = async () => {
   loading.value = true
@@ -104,9 +131,6 @@ const beforeUpload = (file) => {
   return supported
 }
 
-// 桌面包（windows/macos）：无对应设备可推送，隐藏「安装」入口；下载扩展按平台映射
-const isDesktopPackage = (row) => ['windows', 'macos'].includes((row?.platform || '').toLowerCase())
-const platformLabel = (platform) => ({ ios: 'iOS', android: 'Android', windows: 'Windows', macos: 'macOS' }[(platform || 'android').toLowerCase()] || platform)
 const packageExtension = (row) => {
   const match = /\.([A-Za-z0-9]+)$/.exec(String(row?.file_path || ''))
   const ext = match ? match[1].toLowerCase() : ''
@@ -134,6 +158,17 @@ const resetUploadProgress = () => {
   activeUploadId.value = ''
   uploadCancelRequested = false
   activeUploadController = null
+}
+
+const openUploadDialog = () => {
+  if (!uploadInProgress.value) {
+    resetUploadProgress()
+  }
+  uploadDialogVisible.value = true
+}
+
+const reselectUploadFile = () => {
+  resetUploadProgress()
 }
 
 const formatBytes = (bytes) => {
@@ -280,7 +315,7 @@ const handleDownload = async (row) => {
     let absolute = relative
     try {
       absolute = new URL(relative, location.origin).toString()
-    } catch (e) {
+    } catch {
       absolute = relative
     }
     const query = token ? `?token=${encodeURIComponent(token)}` : ''
@@ -389,7 +424,7 @@ const openInstallDialog = async (row) => {
     const { data } = await api.getDeviceList()
     const targetPlatform = row.platform || 'android'
     deviceList.value = (data || []).filter(d => (d.platform || 'android') === targetPlatform)
-  } catch (e) {
+  } catch {
     ElMessage.error('获取设备列表失败')
     deviceList.value = []
   } finally {
@@ -465,62 +500,209 @@ onMounted(() => {
 
 <template>
   <div class="package-management ad-page">
+    <PageHeader title="App 包管理">
+      <template #meta>
+        <el-tag type="info" size="small" effect="plain">{{ total }} 个安装包</el-tag>
+      </template>
+      <template #actions>
+        <el-button :icon="Refresh" @click="fetchPackages">刷新</el-button>
+        <el-button type="primary" :icon="Upload" @click="openUploadDialog">上传安装包</el-button>
+      </template>
+    </PageHeader>
 
-    <!-- 顶部工具栏 -->
-    <div class="toolbar ad-page-header">
-      <div class="toolbar-left">
-        <el-icon :size="22" color="var(--ad-primary)"><Box /></el-icon>
-        <h2 class="page-title">安装包</h2>
-        <el-tag type="info" size="small" style="margin-left: 12px;">
-          {{ total }} 个安装包
-        </el-tag>
-      </div>
-    </div>
-
-    <!-- 拖拽上传区 -->
-    <el-card class="upload-card" shadow="never">
-      <!-- 更新提示先填后传：桌面客户端启动自动检查更新时，弹窗展示的正文就是这条 -->
-      <div class="changelog-field">
-        <div class="changelog-field-head">
-          <span class="changelog-field-label">更新提示</span>
-          <span class="changelog-field-hint">桌面客户端「检查更新」弹窗展示的文案，可留空；上传后也能在下方列表里补写</span>
+    <section class="table-panel ad-surface">
+      <div class="table-toolbar ad-toolbar">
+        <div class="toolbar-left">
+          <el-input
+            v-model="searchKeyword"
+            placeholder="搜索应用名称、包名或版本号"
+            clearable
+            class="search-input"
+            :prefix-icon="Search"
+          />
+          <el-radio-group v-model="platformFilter" size="small">
+            <el-radio-button value="all">全部</el-radio-button>
+            <el-radio-button value="android">Android</el-radio-button>
+            <el-radio-button value="ios">iOS</el-radio-button>
+            <el-radio-button value="desktop">桌面端</el-radio-button>
+          </el-radio-group>
         </div>
-        <el-input
-          v-model="uploadChangelog"
-          type="textarea"
-          :rows="3"
-          maxlength="20000"
-          show-word-limit
-          :disabled="uploadInProgress"
-          placeholder="例：修复录制过程中偶发断连；新增 iOS 稳定性测试；优化安装包下载速度"
+        <div class="toolbar-right">
+          <span class="ad-metadata">支持 .apk / .ipa / .exe / .msi / .dmg</span>
+          <el-button v-if="hasActiveFilter" link type="primary" @click="resetFilters">重置</el-button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <el-table
+          :data="filteredPackages"
+          v-loading="loading"
+          height="100%"
+          class="ad-table package-table"
+        >
+          <!-- 应用名称 + 最新标签 -->
+          <el-table-column label="应用名称" min-width="180">
+            <template #default="{ row }">
+              <div class="app-name-cell">
+                <span class="app-name">{{ row.app_name }}</span>
+                <el-tag
+                  :type="row.platform === 'ios' ? 'primary' : 'info'"
+                  size="small"
+                  effect="plain"
+                  round
+                >{{ platformLabel(row.platform) }}</el-tag>
+                <el-tag
+                  v-if="row.is_latest"
+                  type="success"
+                  size="small"
+                  effect="plain"
+                  round
+                >最新</el-tag>
+              </div>
+            </template>
+          </el-table-column>
+
+          <!-- 包名 -->
+          <el-table-column label="包名 / Bundle ID" prop="package_name" min-width="170" show-overflow-tooltip>
+            <template #default="{ row }">
+              <span class="mono-text">{{ row.package_name || '—' }}</span>
+            </template>
+          </el-table-column>
+
+          <!-- 版本号 -->
+          <el-table-column label="版本号" min-width="115">
+            <template #default="{ row }">
+              <span>{{ row.version_name || '—' }}</span>
+              <span v-if="row.version_code" class="version-code">({{ row.version_code }})</span>
+            </template>
+          </el-table-column>
+
+          <!-- 文件大小 -->
+          <el-table-column label="文件大小" width="90" align="center">
+            <template #default="{ row }">
+              <span class="tabular-num">{{ formatSize(row.file_size) }}</span>
+            </template>
+          </el-table-column>
+
+          <!-- 上传时间 -->
+          <el-table-column label="上传时间" width="150" align="center">
+            <template #default="{ row }">
+              <span class="tabular-num">{{ formatTime(row.upload_time) }}</span>
+            </template>
+          </el-table-column>
+
+          <!-- 上传者 -->
+          <el-table-column label="上传者" prop="uploader_name" width="100" align="center">
+            <template #default="{ row }">{{ row.uploader_name || '—' }}</template>
+          </el-table-column>
+
+          <!-- 更新提示（桌面客户端检查更新弹窗的正文，长文案截断悬停看全） -->
+          <el-table-column label="更新提示" min-width="200">
+            <template #default="{ row }">
+              <span v-if="row.changelog" class="changelog-cell" :title="row.changelog">{{ row.changelog }}</span>
+              <span v-else class="changelog-empty">—</span>
+            </template>
+          </el-table-column>
+
+          <!-- 操作 -->
+          <el-table-column label="操作" width="120" align="center" fixed="right">
+            <template #default="{ row }">
+              <div class="ad-row-actions package-row-actions">
+                <el-button
+                  v-if="isIosInstallBlocked(row)"
+                  type="info"
+                  link
+                  :icon="Cellphone"
+                  disabled
+                  title="iOS 安装请用平台/后续版本"
+                >
+                  安装
+                </el-button>
+                <el-button v-else-if="!isDesktopPackage(row)" type="primary" link :icon="Cellphone" @click="openInstallDialog(row)">
+                  安装
+                </el-button>
+                <el-dropdown trigger="click" @command="handleRowCommand($event, row)">
+                  <el-button link :aria-label="row.app_name + '的更多操作'">更多</el-button>
+                  <template #dropdown>
+                    <el-dropdown-menu>
+                      <el-dropdown-item command="download">下载</el-dropdown-item>
+                      <el-dropdown-item command="changelog">编辑更新提示</el-dropdown-item>
+                      <el-dropdown-item command="delete" divided>删除</el-dropdown-item>
+                    </el-dropdown-menu>
+                  </template>
+                </el-dropdown>
+              </div>
+            </template>
+          </el-table-column>
+
+          <template #empty>
+            <el-empty :description="hasActiveFilter ? '当前页暂无匹配的安装包' : '暂无安装包，点击右上角「上传安装包」开始上传'" :image-size="76">
+              <el-button v-if="hasActiveFilter" link type="primary" @click="resetFilters">重置筛选</el-button>
+              <el-button v-else type="primary" @click="openUploadDialog">上传安装包</el-button>
+            </el-empty>
+          </template>
+        </el-table>
+      </div>
+
+      <!-- 分页 -->
+      <div class="pagination-wrapper" v-if="total > pageSize">
+        <el-pagination
+          v-model:current-page="currentPage"
+          :page-size="pageSize"
+          :total="total"
+          layout="total, prev, pager, next"
+          @current-change="handlePageChange"
         />
       </div>
-      <el-upload
-        action="/api/packages/upload-sessions"
-        :http-request="uploadPackageInChunks"
-        :before-upload="beforeUpload"
-        :show-file-list="false"
-        :disabled="uploadInProgress"
-        accept=".apk,.ipa,.exe,.msi,.dmg"
-        drag
-        name="file"
-      >
-        <el-icon class="upload-icon"><UploadFilled /></el-icon>
-        <div class="upload-text">将安装包文件拖到此处，或 <em>点击上传</em></div>
-        <div class="upload-tip">支持 Android .apk、Ad Hoc 签名的 iOS .ipa，以及桌面安装包 .exe/.msi/.dmg（文件名需含版本号，如 AutoDroid Setup 1.2.3.exe）</div>
-      </el-upload>
-    </el-card>
+    </section>
 
-    <el-dialog class="ad-dialog"
+    <!-- 上传安装包一体化弹窗（先填更新提示，再拖拽/选择文件并展示分片进度） -->
+    <el-dialog
+      class="ad-dialog"
       v-model="uploadDialogVisible"
-      title="安装包上传"
-      width="min(460px, calc(100vw - 32px))"
+      :title="uploadStatus === 'idle' ? '上传安装包' : '安装包上传'"
+      width="min(520px, calc(100vw - 32px))"
       :show-close="uploadDialogCanClose"
       :close-on-click-modal="uploadDialogCanClose"
       :close-on-press-escape="uploadDialogCanClose"
       @closed="resetUploadProgress"
     >
-      <div class="upload-progress-dialog">
+      <div v-if="uploadStatus === 'idle'" class="upload-dialog-body">
+        <!-- 更新提示先填后传：桌面客户端启动自动检查更新时，弹窗展示的正文就是这条 -->
+        <div class="changelog-field">
+          <div class="changelog-field-head">
+            <span class="changelog-field-label">更新提示</span>
+            <span class="changelog-field-hint">桌面客户端「检查更新」弹窗展示的文案，可留空；上传后也能在列表里补写</span>
+          </div>
+          <el-input
+            v-model="uploadChangelog"
+            type="textarea"
+            :rows="3"
+            maxlength="20000"
+            show-word-limit
+            :disabled="uploadInProgress"
+            placeholder="例：修复录制过程中偶发断连；新增 iOS 稳定性测试；优化安装包下载速度"
+          />
+        </div>
+
+        <el-upload
+          class="upload-dropzone"
+          action="/api/packages/upload-sessions"
+          :http-request="uploadPackageInChunks"
+          :before-upload="beforeUpload"
+          :show-file-list="false"
+          :disabled="uploadInProgress"
+          accept=".apk,.ipa,.exe,.msi,.dmg"
+          drag
+          name="file"
+        >
+          <el-icon class="upload-icon"><UploadFilled /></el-icon>
+          <div class="upload-text">将安装包文件拖到此处，或 <em>点击上传</em></div>
+          <div class="upload-tip">支持 Android .apk、Ad Hoc 签名的 iOS .ipa，以及桌面安装包 .exe/.msi/.dmg（文件名需含版本号，如 AutoDroid Setup 1.2.3.exe）</div>
+        </el-upload>
+      </div>
+
+      <div v-else class="upload-progress-dialog">
         <div class="upload-file-name">{{ uploadFileName || '—' }}</div>
         <div class="upload-meta-grid">
           <span>大小</span>
@@ -537,126 +719,24 @@ onMounted(() => {
         />
         <div class="upload-status-text">{{ uploadStatusText }}</div>
       </div>
+
       <template #footer>
-        <el-button
-          v-if="uploadInProgress && uploadStatus === 'uploading'"
-          :loading="uploadCancelling"
-          @click="cancelActiveUpload"
-        >
-          取消上传
-        </el-button>
-        <el-button v-else :disabled="!uploadDialogCanClose" @click="uploadDialogVisible = false">
-          关闭
-        </el-button>
+        <template v-if="uploadStatus === 'idle'">
+          <el-button @click="uploadDialogVisible = false">取消</el-button>
+        </template>
+        <template v-else-if="uploadInProgress && uploadStatus === 'uploading'">
+          <el-button :loading="uploadCancelling" @click="cancelActiveUpload">取消上传</el-button>
+        </template>
+        <template v-else>
+          <el-button v-if="['error', 'cancelled'].includes(uploadStatus)" @click="reselectUploadFile">重新选择</el-button>
+          <el-button type="primary" :disabled="!uploadDialogCanClose" @click="uploadDialogVisible = false">关闭</el-button>
+        </template>
       </template>
     </el-dialog>
 
-    <!-- 版本库表格 -->
-    <el-card class="table-card" shadow="never">
-      <el-table
-        :data="packages"
-        v-loading="loading"
-        class="ad-table"
-        style="width: 100%;"
-        empty-text="暂无安装包，请上传 APK、IPA 或桌面安装包"
-      >
-        <!-- 应用名称 + 最新标签 -->
-        <el-table-column label="应用名称" min-width="180">
-          <template #default="{ row }">
-            <div class="app-name-cell">
-              <span class="app-name">{{ row.app_name }}</span>
-              <el-tag
-                :type="row.platform === 'ios' ? 'primary' : 'info'"
-                size="small"
-                effect="plain"
-                round
-              >{{ platformLabel(row.platform) }}</el-tag>
-              <el-tag
-                v-if="row.is_latest"
-                type="success"
-                size="small"
-                effect="plain"
-                round
-              >最新</el-tag>
-            </div>
-          </template>
-        </el-table-column>
-
-        <!-- 包名 -->
-        <el-table-column label="包名 / Bundle ID" prop="package_name" min-width="170" show-overflow-tooltip>
-          <template #default="{ row }">
-            <span class="mono-text">{{ row.package_name || '—' }}</span>
-          </template>
-        </el-table-column>
-
-        <!-- 版本号 -->
-        <el-table-column label="版本号" min-width="110">
-          <template #default="{ row }">
-            <span>{{ row.version_name || '—' }}</span>
-            <span v-if="row.version_code" class="version-code">({{ row.version_code }})</span>
-          </template>
-        </el-table-column>
-
-        <!-- 文件大小 -->
-        <el-table-column label="文件大小" width="85" align="center">
-          <template #default="{ row }">
-            {{ formatSize(row.file_size) }}
-          </template>
-        </el-table-column>
-
-        <!-- 上传时间 -->
-        <el-table-column label="上传时间" width="145" align="center">
-          <template #default="{ row }">
-            {{ formatTime(row.upload_time) }}
-          </template>
-        </el-table-column>
-
-        <!-- 上传者 -->
-        <el-table-column label="上传者" prop="uploader_name" width="100" align="center" />
-
-        <!-- 更新提示（桌面客户端检查更新弹窗的正文，长文案截断悬停看全） -->
-        <el-table-column label="更新提示" min-width="200">
-          <template #default="{ row }">
-            <span v-if="row.changelog" class="changelog-cell" :title="row.changelog">{{ row.changelog }}</span>
-            <span v-else class="changelog-empty">—</span>
-          </template>
-        </el-table-column>
-
-        <!-- 操作 -->
-        <el-table-column label="操作" width="120" align="center" fixed="right">
-          <template #default="{ row }">
-            <el-button
-              v-if="isIosInstallBlocked(row)"
-              type="info"
-              link
-              :icon="Cellphone"
-              disabled
-              title="iOS 安装请用平台/后续版本"
-            >
-              安装
-            </el-button>
-            <el-button v-else-if="!isDesktopPackage(row)" type="primary" link :icon="Cellphone" @click="openInstallDialog(row)">
-              安装
-            </el-button>
-            <el-dropdown trigger="click" @command="handleRowCommand($event, row)"><el-button link :aria-label="row.app_name+'的更多操作'">更多</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="download">下载</el-dropdown-item><el-dropdown-item command="changelog">编辑更新提示</el-dropdown-item><el-dropdown-item command="delete" divided>删除</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
-          </template>
-        </el-table-column>
-      </el-table>
-
-      <!-- 分页 -->
-      <div class="pagination-wrapper" v-if="total > pageSize">
-        <el-pagination
-          v-model:current-page="currentPage"
-          :page-size="pageSize"
-          :total="total"
-          layout="total, prev, pager, next"
-          @current-change="handlePageChange"
-        />
-      </div>
-    </el-card>
-
     <!-- 安装到设备弹窗 -->
-    <el-dialog class="ad-dialog"
+    <el-dialog
+      class="ad-dialog"
       v-model="installDialogVisible"
       :title="installTarget?.platform === 'ios' ? '安装 IPA 到指定 iPhone' : '推送到指定设备'"
       width="min(480px, calc(100vw - 32px))"
@@ -699,14 +779,13 @@ onMounted(() => {
       </el-form>
       <template #footer>
         <el-button @click="installDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="installLoading" @click="handleInstall">
-          确定安装
-        </el-button>
+        <el-button type="primary" :loading="installLoading" @click="handleInstall">确定安装</el-button>
       </template>
     </el-dialog>
 
     <!-- 更新提示弹窗：补写 / 修改已上传包的文案（客户端检查更新弹窗展示） -->
-    <el-dialog class="ad-dialog"
+    <el-dialog
+      class="ad-dialog"
       v-model="changelogDialogVisible"
       title="编辑更新提示"
       width="min(520px, calc(100vw - 32px))"
@@ -729,7 +808,6 @@ onMounted(() => {
         <el-button type="primary" :loading="changelogSaving" @click="saveChangelog">保存</el-button>
       </template>
     </el-dialog>
-
   </div>
 </template>
 
@@ -737,49 +815,119 @@ onMounted(() => {
 .package-management {
   padding: 16px;
   height: 100%;
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background: var(--ad-bg);
 }
 
-/* 工具栏 */
-.toolbar {
+.table-panel {
+  flex: 1;
+  min-height: 0;
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 12px;
-  padding: 0;
-  background: var(--ad-surface);
-  border-radius: var(--ad-panel-radius);
-  box-shadow: none;
+  flex-direction: column;
+  padding: 12px 16px;
 }
 
-.toolbar-left {
+.table-toolbar {
+  margin-bottom: 10px;
+  min-height: 36px;
+  flex-shrink: 0;
+}
+
+.toolbar-left,
+.toolbar-right {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
-.page-title {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 600;
-  color: var(--ad-text);
+.search-input {
+  width: 240px;
 }
 
-/* 上传区 */
-.upload-card {
-  margin-bottom: 12px;
-  border-radius: var(--ad-panel-radius);
-  border: none;
+.table-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 
-.upload-card :deep(.el-upload) {
+.package-table {
   width: 100%;
 }
 
-/* 更新提示：上传前填写，客户端检查更新弹窗展示 */
-.changelog-field {
-  margin-bottom: 12px;
+.app-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.app-name {
+  font-weight: 600;
+  color: var(--ad-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mono-text {
+  font-family: 'SF Mono', 'Menlo', 'Monaco', monospace;
+  font-size: 12px;
+  color: var(--ad-text);
+}
+
+.version-code {
+  font-size: 12px;
+  color: var(--ad-muted);
+  margin-left: 4px;
+}
+
+.tabular-num {
+  font-variant-numeric: tabular-nums;
+  color: var(--ad-muted);
+}
+
+.changelog-cell {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  font-size: 12px;
+  color: var(--ad-text);
+}
+
+.changelog-empty {
+  color: var(--ad-muted);
+}
+
+.package-row-actions {
+  justify-content: center;
+  gap: 10px;
+}
+
+.package-row-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.package-row-actions :deep(.el-dropdown) {
+  display: inline-flex;
+  align-items: center;
+}
+
+.pagination-wrapper {
+  display: flex;
+  justify-content: flex-end;
+  padding: 12px 0 0;
+  flex-shrink: 0;
+}
+
+.upload-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 
 .changelog-field-head {
@@ -801,44 +949,32 @@ onMounted(() => {
   color: var(--ad-muted);
 }
 
-.changelog-cell {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  white-space: pre-wrap;
-  font-size: 12px;
-  color: var(--ad-text);
-}
-
-.changelog-empty {
-  color: var(--ad-muted);
-}
-
-.changelog-dialog-subject {
-  margin-bottom: 12px;
-  font-size: 14px;
-  color: var(--ad-text);
-}
-
-.upload-card :deep(.el-upload-dragger) {
+.upload-dropzone {
   width: 100%;
-  padding: 14px 16px;
+}
+
+.upload-dropzone :deep(.el-upload) {
+  width: 100%;
+}
+
+.upload-dropzone :deep(.el-upload-dragger) {
+  width: 100%;
+  padding: 20px 16px;
   border: 1px dashed var(--ad-border);
   border-radius: var(--ad-panel-radius);
   background: var(--ad-bg);
-  transition: all 0.3s ease;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
 }
 
-.upload-card :deep(.el-upload-dragger:hover) {
+.upload-dropzone :deep(.el-upload-dragger:hover) {
   border-color: var(--ad-primary);
-  background: var(--ad-bg);
+  background: var(--ad-primary-soft);
 }
 
 .upload-icon {
-  font-size: 24px;
+  font-size: 28px;
   color: var(--ad-primary);
-  margin-bottom: 4px;
+  margin-bottom: 6px;
 }
 
 .upload-text {
@@ -855,7 +991,8 @@ onMounted(() => {
 .upload-tip {
   font-size: 12px;
   color: var(--ad-muted);
-  margin-top: 8px;
+  margin-top: 6px;
+  line-height: 1.5;
 }
 
 .upload-progress-dialog {
@@ -892,40 +1029,51 @@ onMounted(() => {
   color: var(--ad-text);
 }
 
-/* 表格区 */
-.table-card {
-  border-radius: var(--ad-panel-radius);
-  border: none;
-}
-
-.app-name-cell {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.app-name {
-  font-weight: 600;
+.changelog-dialog-subject {
+  margin-bottom: 12px;
+  font-size: 14px;
   color: var(--ad-text);
 }
 
-.mono-text {
-  font-family: 'SF Mono', 'Menlo', 'Monaco', monospace;
-  font-size: 12px;
-  color: var(--ad-text);
-}
+@media (max-width: 760px) {
+  .package-management {
+    padding: 12px;
+    overflow: auto;
+  }
 
-.version-code {
-  font-size: 12px;
-  color: var(--ad-muted);
-  margin-left: 4px;
-}
+  .table-panel {
+    overflow: auto;
+    flex-shrink: 0;
+    min-height: 300px;
+  }
 
-.pagination-wrapper {
-  display: flex;
-  justify-content: flex-end;
-  padding: 16px 0 4px;
+  .table-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .toolbar-left,
+  .toolbar-right,
+  .search-input {
+    width: 100%;
+  }
+
+  .upload-text,
+  .upload-tip,
+  .upload-file-name,
+  .upload-status-text,
+  .mono-text,
+  .version-code {
+    font-size: 14px;
+  }
+
+  .upload-dropzone :deep(.el-upload-dragger) {
+    padding: 16px;
+  }
+
+  .pagination-wrapper {
+    justify-content: flex-start;
+    overflow: auto;
+  }
 }
-.toolbar{background:transparent}.table-card{border:1px solid var(--ad-border)}.table-card :deep(.el-card__body){padding:12px}.upload-card{background:transparent}.upload-card :deep(.el-card__body){padding:0}.upload-card :deep(.el-upload-dragger){background:var(--ad-surface)}.upload-card :deep(.el-upload-dragger:hover){background:var(--ad-primary-soft)}.app-name-cell{min-width:0}.app-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.upload-icon{vertical-align:middle;margin-right:12px;display:inline-flex}.upload-text{display:inline-block}.upload-tip{margin-top:4px}.el-dropdown{vertical-align:middle;margin-left:12px}
-@media(max-width:760px){.package-management{padding:12px}.toolbar-left{flex-wrap:wrap}.upload-text,.upload-tip,.upload-file-name,.upload-status-text,.mono-text,.version-code{font-size:14px}.upload-icon{display:none}.upload-text{line-height:1.6}.upload-card :deep(.el-upload-dragger){padding:16px}.pagination-wrapper{justify-content:flex-start;overflow:auto}}
 </style>

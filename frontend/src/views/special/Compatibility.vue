@@ -10,6 +10,7 @@ import {
   compatibilityStatusLabel,
   packageSnapshotLabel,
 } from '@/utils/compatibilityReplay'
+import PageHeader from '@/components/PageHeader.vue'
 
 const CURRENT_BASELINE_VALUE = '__current_installed__'
 
@@ -188,18 +189,17 @@ onActivated(refreshAll)
 <template>
   <div class="compat-run-page" v-loading="loading.bootstrap">
     <div class="content-wrapper">
+      <PageHeader title="兼容性测试" class="compat-header">
+        <template #actions>
+          <el-tooltip content="刷新设备和报告" placement="top">
+            <el-button :icon="Refresh" circle aria-label="刷新设备和报告" @click="refreshAll" />
+          </el-tooltip>
+        </template>
+      </PageHeader>
       <el-card shadow="never" class="config-card">
         <template #header>
           <div class="card-header">
-            <div>
-              <div class="card-title">新建兼容性测试</div>
-              <div class="muted-text">用页面合集在指定页面上对比旧版 / 新版，或对比两台设备</div>
-            </div>
-            <div class="header-actions">
-              <el-tooltip content="刷新设备和报告" placement="top">
-                <el-button :icon="Refresh" circle aria-label="刷新设备和报告" @click="refreshAll" />
-              </el-tooltip>
-            </div>
+            <div class="card-title">新建兼容性测试</div>
           </div>
         </template>
 
@@ -273,8 +273,9 @@ onActivated(refreshAll)
 </template>
 
 <style scoped>
-.compat-run-page { flex: 1; height: 0; overflow: auto; background: var(--ad-bg); }
-.content-wrapper { min-height: calc(100% - 32px); margin: 16px; display: flex; flex-direction: column; gap: 12px; }
+.compat-run-page { flex: 1; height: 0; padding: 16px; box-sizing: border-box; overflow: auto; background: var(--ad-bg); }
+.content-wrapper { min-height: 100%; margin: 0; display: flex; flex-direction: column; gap: 12px; }
+.compat-header { margin-bottom: 0; }
 .config-card, .reports-card { border-radius: var(--ad-radius); }
 .reports-card { min-height: 300px; }
 .card-header, .header-actions, .page-set-row { display: flex; align-items: center; gap: 12px; }

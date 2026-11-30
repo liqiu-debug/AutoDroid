@@ -96,17 +96,24 @@ def compute_flaky_report(
     limit: int = 20,
     min_samples: int = DEFAULT_MIN_SAMPLES,
     include_steps: bool = True,
+    platform: Optional[str] = None,
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """统计近 N 天各场景的 flaky 指标，返回 Top 列表（含可选的步骤级 Top）。"""
     now = now or datetime.now()
     window_start = now - timedelta(days=days)
 
-    executions = session.exec(
+    query = (
         select(TestExecution)
         .where(TestExecution.start_time >= window_start)
         .where(col(TestExecution.status).in_(FLAKY_COMPLETED_STATUSES))
-        .order_by(TestExecution.start_time, TestExecution.id)
+    )
+    normalized_platform = str(platform or "").strip().lower()
+    if normalized_platform and normalized_platform != "all":
+        query = query.where(TestExecution.platform == normalized_platform)
+
+    executions = session.exec(
+        query.order_by(TestExecution.start_time, TestExecution.id)
     ).all()
 
     grouped: Dict[int, List[TestExecution]] = {}
@@ -140,6 +147,7 @@ def compute_flaky_report(
                 "score": score,
                 "last_status": _normalize_status(last.status),
                 "last_time": last.start_time,
+                "latest_execution_id": int(last.id) if last.id is not None else None,
             }
         )
 

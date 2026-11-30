@@ -12,11 +12,13 @@ from sqlalchemy import event
 from sqlmodel import SQLModel, Session, create_engine, select
 
 from backend.api.compatibility import (
+    BatchDeleteCompatibilityRunsRequest,
     _execute_cell,
     _execute_run_async,
     _abort_event_for_run,
     _discard_abort_event,
     _normalize_activity,
+    batch_delete_runs,
     compare_device_pages,
     compare_page_snapshots,
     cancel_run,
@@ -1160,6 +1162,38 @@ class DeviceCompareCreateRunTests(unittest.TestCase):
         baseline_cells = [cell for cell in result.cells if cell.is_baseline]
         self.assertEqual(len(baseline_cells), 1)
         self.assertEqual(baseline_cells[0].device_serial, "android-2")
+
+    def test_batch_delete_compatibility_runs_skips_running_and_deletes_finished(self):
+        user = User(username="compat-batch", hashed_password="x")
+        self.session.add(user)
+        self.session.commit()
+        self.session.refresh(user)
+
+        r_pass = CompatibilityRun(name="pass-run", package_name="com.demo", status="PASS", user_id=user.id)
+        r_run = CompatibilityRun(name="running-run", package_name="com.demo", status="RUNNING", user_id=user.id)
+        r_unwinding = CompatibilityRun(name="aborted-unwinding", package_name="com.demo", status="ABORTED", user_id=user.id)
+        self.session.add_all([r_pass, r_run, r_unwinding])
+        self.session.commit()
+        self.session.refresh(r_pass)
+        self.session.refresh(r_run)
+        self.session.refresh(r_unwinding)
+
+        self.session.add(CompatibilityCell(run_id=r_unwinding.id, device_serial="dev-u", status="RUNNING"))
+        self.session.add(CompatibilityCell(run_id=r_pass.id, device_serial="dev-p", status="PASS"))
+        self.session.commit()
+
+        with patch("backend.api.compatibility._delete_run_artifacts", return_value=True):
+            res = batch_delete_runs(
+                BatchDeleteCompatibilityRunsRequest(run_ids=[r_pass.id, r_run.id, r_unwinding.id]),
+                session=self.session,
+                current_user=user,
+            )
+        self.assertTrue(res["success"])
+        self.assertEqual(res["deleted_count"], 1)
+        self.assertEqual(res["skipped_running_count"], 2)
+        self.assertIsNone(self.session.get(CompatibilityRun, r_pass.id))
+        self.assertIsNotNone(self.session.get(CompatibilityRun, r_run.id))
+        self.assertIsNotNone(self.session.get(CompatibilityRun, r_unwinding.id))
 
 
 if __name__ == "__main__":

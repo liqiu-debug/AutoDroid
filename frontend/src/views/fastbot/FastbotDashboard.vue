@@ -6,6 +6,7 @@ import { CaretRight } from '@element-plus/icons-vue'
 import api from '@/api'
 import { deviceStatusLabel as statusLabel, deviceStatusTagType as statusTagType } from '@/utils/statusMeta'
 import { createGatedTask, createPollingLoop } from '@/utils/polling'
+import PageHeader from '@/components/PageHeader.vue'
 
 const router = useRouter()
 
@@ -168,20 +169,24 @@ onUnmounted(() => {
 <template>
     <div class="fastbot-container">
         <div class="content-wrapper">
+            <PageHeader title="智能稳定性" class="fastbot-header">
+                <template #actions>
+                    <el-button
+                        type="primary"
+                        class="run-btn"
+                        :icon="CaretRight"
+                        :loading="submitting"
+                        @click="handleRunClick"
+                    >
+                        立即运行
+                    </el-button>
+                </template>
+            </PageHeader>
             <!-- 配置面板 -->
             <el-card shadow="never" class="config-card">
                 <template #header>
                     <div class="card-header">
-                        <span class="card-title">智能探索配置</span>
-                        <el-button
-                            type="primary"
-                            class="run-btn"
-                            :icon="CaretRight"
-                            :loading="submitting"
-                            @click="handleRunClick"
-                        >
-                            立即运行
-                        </el-button>
+                        <span class="card-title">探索配置</span>
                     </div>
                 </template>
                 <div class="config-body">
@@ -368,7 +373,11 @@ onUnmounted(() => {
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 12px;
+}
+
+.fastbot-header {
+    margin-bottom: 0;
 }
 
 .config-card {

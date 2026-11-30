@@ -13,8 +13,8 @@ test('settings keeps one low-height scroll container and a reachable save bar', 
   assert.match(source, /\.global-actions\s*\{[\s\S]*?position:\s*sticky;[\s\S]*?bottom:\s*0;/)
 })
 
-test('settings keeps retention tied to CAS and drops the retired inspection switches', () => {
-  assert.match(source, /activeFeatureGroups\s*=\s*ref\(\[\]\)/)
+test('settings keeps retention tied to CAS and expands lightweight feature groups by default', () => {
+  assert.match(source, /activeFeatureGroups\s*=\s*ref\(\['assets',\s*'execution'\]\)/)
   assert.match(
     source,
     /watch\(\(\)\s*=>\s*form\.value\.content_addressed_assets,[\s\S]*?form\.value\.tiered_asset_retention\s*=\s*false/,

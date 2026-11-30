@@ -482,7 +482,6 @@ onMounted(() => {
   align-items: center;
   margin-bottom: 12px;
   padding: 0;
-  background: var(--ad-surface);
   border-radius: var(--ad-panel-radius);
   box-shadow: none;
 }
@@ -501,7 +500,7 @@ onMounted(() => {
 
 .page-title {
   margin: 0;
-  font-size: 20px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--ad-text);
 }

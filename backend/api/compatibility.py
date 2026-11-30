@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Annotated, Any, Dict, List, Optional, Sequence, Tuple
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from pydantic import BaseModel
 from sqlalchemy import or_
 from sqlmodel import Session, select, func, col
 
@@ -2067,6 +2068,123 @@ def create_run(
     return _run_read(session, run, include_detail=True)
 
 
+class BatchDeleteCompatibilityRunsRequest(BaseModel):
+    run_ids: List[int] = []
+
+
+def _compatibility_delete_block_reason(
+    session: Session,
+    row: CompatibilityRun,
+) -> Optional[Tuple[int, str]]:
+    if str(row.status or "").upper() in {"PENDING", "RUNNING"}:
+        return 400, "运行中的兼容性任务无法删除"
+    # ABORTED is a terminal *requested* state, but the background worker may
+    # still be unwinding a device action and writing page results.  Deleting
+    # here would race those writes and can leave orphaned assets/rows.  Wait
+    # until every cell reaches a terminal state before allowing deletion.
+    cells = session.exec(
+        select(CompatibilityCell).where(CompatibilityCell.run_id == row.id)
+    ).all()
+    active_cells = [
+        cell
+        for cell in cells
+        if str(cell.status or "").upper() not in TERMINAL_STATUSES
+    ]
+    if active_cells and str(row.status or "").upper() == "ABORTED":
+        return 409, "兼容性任务后台执行尚未完全退出，稍后再删除"
+    return None
+
+
+def _delete_compatibility_run_records(
+    session: Session,
+    row: CompatibilityRun,
+) -> Dict[str, Any]:
+    run_id = int(row.id)
+    artifacts_deleted = _delete_run_artifacts(run_id)
+    page_results = session.exec(
+        select(CompatibilityPageResult).where(CompatibilityPageResult.run_id == run_id)
+    ).all()
+    cells = session.exec(
+        select(CompatibilityCell).where(CompatibilityCell.run_id == run_id)
+    ).all()
+    for result in page_results:
+        release_owner_references(
+            session,
+            owner_type="compatibility_page_result",
+            owner_id=result.id,
+            commit=False,
+        )
+        session.delete(result)
+    for cell in cells:
+        release_owner_references(
+            session,
+            owner_type="compatibility_cell",
+            owner_id=cell.id,
+            commit=False,
+        )
+        session.delete(cell)
+    release_owner_references(
+        session,
+        owner_type="compatibility_run",
+        owner_id=run_id,
+        commit=False,
+    )
+    session.delete(row)
+    return {
+        "deleted_pages": len(page_results),
+        "deleted_cells": len(cells),
+        "artifacts_deleted": artifacts_deleted,
+    }
+
+
+@router.post("/runs/batch-delete")
+def batch_delete_runs(
+    payload: BatchDeleteCompatibilityRunsRequest,
+    session: Session = Depends(get_session),
+    current_user: User = Depends(deps.get_current_user),
+):
+    del current_user
+    run_ids = list(dict.fromkeys(int(rid) for rid in (payload.run_ids or []) if rid))
+    if not run_ids:
+        raise HTTPException(status_code=400, detail="请至少选择一条报告记录")
+
+    rows = session.exec(
+        select(CompatibilityRun).where(col(CompatibilityRun.id).in_(run_ids))
+    ).all()
+    if not rows:
+        raise HTTPException(status_code=404, detail="未找到可删除的报告记录")
+
+    deletable: List[CompatibilityRun] = []
+    skipped_running = 0
+    for row in rows:
+        if _compatibility_delete_block_reason(session, row):
+            skipped_running += 1
+            continue
+        deletable.append(row)
+
+    if not deletable:
+        raise HTTPException(status_code=400, detail="所选报告均在运行中或暂无法删除")
+
+    deleted_ids: List[int] = []
+    for row in deletable:
+        try:
+            _delete_compatibility_run_records(session, row)
+            deleted_ids.append(int(row.id))
+        except Exception as exc:
+            session.rollback()
+            logger.exception("batch delete compatibility run artifacts failed: %s", row.id)
+            raise HTTPException(status_code=500, detail=f"删除兼容性报告文件失败: {exc}") from exc
+
+    session.commit()
+    for run_id in deleted_ids:
+        _discard_abort_event(run_id)
+    return {
+        "success": True,
+        "deleted_count": len(deleted_ids),
+        "skipped_running_count": skipped_running,
+    }
+
+
 @router.get("/runs/{run_id}", response_model=CompatibilityRunRead)
 def get_run(
     run_id: int,
@@ -2144,67 +2262,20 @@ def delete_run(
     row = session.get(CompatibilityRun, run_id)
     if not row:
         raise HTTPException(status_code=404, detail="兼容性任务不存在")
-    if str(row.status or "").upper() in {"PENDING", "RUNNING"}:
-        raise HTTPException(status_code=400, detail="运行中的兼容性任务无法删除")
-
-    # ABORTED is a terminal *requested* state, but the background worker may
-    # still be unwinding a device action and writing page results.  Deleting
-    # here would race those writes and can leave orphaned assets/rows.  Wait
-    # until every cell reaches a terminal state before allowing deletion.
-    cells = session.exec(
-        select(CompatibilityCell).where(CompatibilityCell.run_id == run_id)
-    ).all()
-    active_cells = [
-        cell
-        for cell in cells
-        if str(cell.status or "").upper() not in TERMINAL_STATUSES
-    ]
-    if active_cells and str(row.status or "").upper() == "ABORTED":
-        raise HTTPException(
-            status_code=409,
-            detail="兼容性任务后台执行尚未完全退出，稍后再删除",
-        )
+    block = _compatibility_delete_block_reason(session, row)
+    if block:
+        status_code, detail = block
+        raise HTTPException(status_code=status_code, detail=detail)
 
     try:
-        artifacts_deleted = _delete_run_artifacts(run_id)
+        deleted = _delete_compatibility_run_records(session, row)
     except Exception as exc:
         logger.exception("delete compatibility run artifacts failed: %s", run_id)
         raise HTTPException(status_code=500, detail=f"删除兼容性报告文件失败: {exc}") from exc
 
-    page_results = session.exec(
-        select(CompatibilityPageResult).where(CompatibilityPageResult.run_id == run_id)
-    ).all()
-    cells = session.exec(
-        select(CompatibilityCell).where(CompatibilityCell.run_id == run_id)
-    ).all()
-    for result in page_results:
-        release_owner_references(
-            session,
-            owner_type="compatibility_page_result",
-            owner_id=result.id,
-            commit=False,
-        )
-        session.delete(result)
-    for cell in cells:
-        release_owner_references(
-            session,
-            owner_type="compatibility_cell",
-            owner_id=cell.id,
-            commit=False,
-        )
-        session.delete(cell)
-    release_owner_references(
-        session,
-        owner_type="compatibility_run",
-        owner_id=run_id,
-        commit=False,
-    )
-    session.delete(row)
     session.commit()
     _discard_abort_event(run_id)
     return {
         "success": True,
-        "deleted_pages": len(page_results),
-        "deleted_cells": len(cells),
-        "artifacts_deleted": artifacts_deleted,
+        **deleted,
     }

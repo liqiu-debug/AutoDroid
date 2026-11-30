@@ -8,6 +8,7 @@ import api from '@/api'
 import { deviceDisplayName, deviceNameFromRecord } from '@/utils/deviceName'
 import { useClientApp } from '@/composables/useClientApp'
 import { createPollingLoop } from '@/utils/polling'
+import PageHeader from '@/components/PageHeader.vue'
 
 const router = useRouter()
 
@@ -255,11 +256,8 @@ onUnmounted(() => {
 <template>
     <div class="fluency-page">
         <div class="content-wrapper">
-            <div class="hero-panel">
-                <div>
-                    <h1 class="hero-title">流畅度分析</h1>
-                </div>
-                <div class="hero-actions">
+            <PageHeader title="流畅度分析" class="fluency-header">
+                <template #actions>
                     <el-button
                         type="primary"
                         :icon="VideoPlay"
@@ -279,8 +277,8 @@ onUnmounted(() => {
                     >
                         结束录制
                     </el-button>
-                </div>
-            </div>
+                </template>
+            </PageHeader>
 
             <el-alert
                 v-if="isClientApp"
@@ -484,37 +482,17 @@ onUnmounted(() => {
 
 .content-wrapper {
     height: 100%;
-    padding: 10px;
+    padding: 16px;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 12px;
     overflow-y: auto;
     overflow-x: hidden;
     box-sizing: border-box;
 }
 
-.hero-panel {
-    display: flex;
-    justify-content: space-between;
-    gap: 16px;
-    align-items: flex-start;
-    padding: 20px 24px;
-    border-radius: var(--ad-radius);
-    background: var(--ad-surface);
-    border: 1px solid var(--ad-border);
-}
-
-.hero-title {
-    margin: 0;
-    font-size: 20px;
-    line-height: 1.2;
-    color: var(--ad-text);
-}
-
-.hero-actions {
-    display: flex;
-    gap: 12px;
-    flex-shrink: 0;
+.fluency-header {
+    margin-bottom: 0;
 }
 
 .collect-alert {
@@ -724,21 +702,12 @@ onUnmounted(() => {
 }
 
 @media (max-width: 960px) {
-    .hero-panel {
-        flex-direction: column;
-    }
-
     .fluency-grid {
         grid-template-columns: 1fr;
     }
 
     .history-card {
         grid-column: auto;
-    }
-
-    .hero-actions {
-        width: 100%;
-        flex-wrap: wrap;
     }
 
     .live-meta {

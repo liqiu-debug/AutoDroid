@@ -37,8 +37,11 @@ h1, h2, h3 { color: var(--ad-text); }
 ::selection { background: var(--ad-primary-soft); }
 /* Shared page anatomy. Each page owns its scrolling. */
 .ad-page { min-width: 0; min-height: 0; height: 100%; padding: 16px; background: var(--ad-bg); }
-.ad-page-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-height: 40px; margin-bottom: 12px; }
-.ad-page-header h1, .ad-page-header h2 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; }
+.ad-page-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; min-height: 36px; margin-bottom: 12px; flex-shrink: 0; }
+.ad-page-header h1, .ad-page-header h2 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; color: var(--ad-text); }
+.ad-page-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.ad-page-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-shrink: 0; }
+.ad-page-actions .el-button + .el-button { margin-left: 0; }
 .ad-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; min-height: 40px; margin-bottom: 8px; }
 .ad-surface { background: var(--ad-surface); border: 1px solid var(--ad-border); border-radius: var(--ad-panel-radius); }
 .ad-row-actions { display: flex; align-items: center; gap: 8px; white-space: nowrap; }

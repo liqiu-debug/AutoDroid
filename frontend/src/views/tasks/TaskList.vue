@@ -8,6 +8,7 @@ import { fetchAllPages } from '@/utils/paginate'
 import dayjs from 'dayjs'
 import { useRemoteSearch } from '@/composables/useRemoteSearch'
 import { scheduledTaskExecution } from '@/utils/scheduledTaskPresentation'
+import PageHeader from '@/components/PageHeader.vue'
 
 // ---- 数据 ----
 const tasks = ref([])
@@ -363,6 +364,11 @@ watch(() => taskRoute.fullPath, () => {
 
 <template>
     <div class="task-list-container ad-page">
+        <PageHeader title="定时任务">
+            <template #actions>
+                <el-button type="primary" :icon="Plus" @click="handleCreate">新建任务</el-button>
+            </template>
+        </PageHeader>
         <div class="content-wrapper">
             <div class="toolbar ad-toolbar">
                 <div class="left-tools">
@@ -378,7 +384,7 @@ watch(() => taskRoute.fullPath, () => {
                     <el-button :icon="Refresh" @click="fetchTasks" circle />
                 </div>
                 <div class="right-tools">
-                    <el-button type="primary" :icon="Plus" @click="handleCreate">新建任务</el-button>
+                    <span class="ad-metadata">共 {{ total }} 个任务</span>
                 </div>
             </div>
 
@@ -675,7 +681,8 @@ watch(() => taskRoute.fullPath, () => {
     flex: 1;
     padding: 16px;
     background: var(--ad-surface);
-    margin: 16px;
+    margin: 0;
+    border: 1px solid var(--ad-border);
     border-radius: var(--ad-radius);
     overflow: hidden;
     display: flex;
@@ -842,7 +849,8 @@ watch(() => taskRoute.fullPath, () => {
 }
 
 @media (max-width: 760px) {
-    .content-wrapper { margin: 6px; padding: 12px; }
+    .task-list-container { padding: 12px; }
+    .content-wrapper { margin: 0; padding: 12px; }
     .toolbar, .left-tools { align-items: stretch; }
     .left-tools { flex: 1 1 100%; }
     .search-input { min-width: 0; width: 100%; }

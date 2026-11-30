@@ -1,12 +1,13 @@
 <script setup>
 import { ref, computed, nextTick, onMounted, onBeforeUnmount, onActivated, onDeactivated } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Refresh, Picture, Unlock, SwitchButton, Monitor, Edit, CircleClose, Connection } from '@element-plus/icons-vue'
+import { Refresh, Picture, Monitor, Edit, CircleClose, Connection, Search } from '@element-plus/icons-vue'
 import api from '@/api'
 import { deviceDisplayName } from '@/utils/deviceName'
 import { hasSessionToken } from '@/utils/sessionExpiry'
 import { createPollingLoop } from '@/utils/polling'
 import ScrcpyPlayer from '@/components/ScrcpyPlayer.vue'
+import PageHeader from '@/components/PageHeader.vue'
 import { isAppDevice, isUsbDevice, connectionBadge, appStatusBadge } from '@/utils/deviceAccess'
 import { useClientMode } from '@/composables/useClientMode'
 import { deviceStatusLabel as statusLabel, deviceStatusTagType as statusTagType } from '@/utils/statusMeta'
@@ -38,6 +39,51 @@ const wdaCheckingSerial = ref('')
 const wirelessLoadingSerial = ref('')
 const deleteLoadingSerial = ref('')
 const stopLoadingSerial = ref('')
+
+// 桌面端筛选与状态统计
+const searchKeyword = ref('')
+const platformFilter = ref('all')
+const statusFilter = ref('all')
+
+const normalizedStatus = (device) => String(device?.status || '').trim().toUpperCase()
+
+const deviceStats = computed(() => {
+  let idle = 0
+  let busy = 0
+  let issue = 0
+  for (const d of devices.value) {
+    const s = normalizedStatus(d)
+    if (s === 'IDLE') idle += 1
+    else if (s === 'BUSY') busy += 1
+    else issue += 1
+  }
+  return { idle, busy, issue }
+})
+
+const filteredDevices = computed(() => {
+  const kw = searchKeyword.value.trim().toLowerCase()
+  return devices.value.filter((device) => {
+    const platform = String(device.platform || 'android').toLowerCase()
+    if (platformFilter.value !== 'all' && platform !== platformFilter.value) return false
+    const status = normalizedStatus(device)
+    if (statusFilter.value === 'idle' && status !== 'IDLE') return false
+    if (statusFilter.value === 'busy' && status !== 'BUSY') return false
+    if (statusFilter.value === 'issue' && (status === 'IDLE' || status === 'BUSY')) return false
+    if (!kw) return true
+    const fields = [deviceDisplayName(device, ''), device.market_name, device.model, device.brand, device.serial]
+    return fields.some(val => String(val || '').toLowerCase().includes(kw))
+  })
+})
+
+const hasActiveFilter = computed(() => (
+  Boolean(searchKeyword.value.trim()) || platformFilter.value !== 'all' || statusFilter.value !== 'all'
+))
+
+const resetFilters = () => {
+  searchKeyword.value = ''
+  platformFilter.value = 'all'
+  statusFilter.value = 'all'
+}
 
 // 快照弹窗：Android 默认嵌实时投屏（避免整图截图挤占远程链路带宽），
 // iOS 或投屏不可用时回落到静态截图
@@ -524,46 +570,72 @@ onBeforeUnmount(() => {
     </el-dialog>
   </div>
 
-  <div v-else class="device-center" v-loading.fullscreen.lock="syncLoading" element-loading-text="正在同步设备，请稍候...">
-
-    <!-- 顶部工具栏 -->
-    <div class="toolbar">
-      <div class="toolbar-left">
-        <h2 class="page-title">设备管理中心</h2>
-        <el-tag type="info" size="small" >
-          {{ devices.length }} 台设备
-        </el-tag>
-      </div>
-      <div class="toolbar-actions">
+  <div v-else class="device-center ad-page" v-loading.fullscreen.lock="syncLoading" element-loading-text="正在同步设备，请稍候...">
+    <PageHeader title="设备管理中心">
+      <template #meta>
+        <el-tag type="info" size="small" effect="plain">{{ devices.length }} 台设备</el-tag>
+      </template>
+      <template #actions>
         <el-button type="primary" :icon="Refresh" @click="handleSync" :loading="syncLoading">
-          一键同步物理设备
+          同步物理设备
         </el-button>
+      </template>
+    </PageHeader>
+
+    <div class="filter-bar ad-surface">
+      <div class="filter-controls">
+        <el-input
+          v-model="searchKeyword"
+          placeholder="搜索设备名称、型号或序列号"
+          clearable
+          class="search-input"
+          :prefix-icon="Search"
+        />
+        <el-radio-group v-model="platformFilter" size="small">
+          <el-radio-button value="all">全部平台</el-radio-button>
+          <el-radio-button value="android">Android</el-radio-button>
+          <el-radio-button value="ios">iOS</el-radio-button>
+        </el-radio-group>
+        <el-radio-group v-model="statusFilter" size="small">
+          <el-radio-button value="all">全部状态</el-radio-button>
+          <el-radio-button value="idle">空闲</el-radio-button>
+          <el-radio-button value="busy">运行中</el-radio-button>
+          <el-radio-button value="issue">离线 / 异常</el-radio-button>
+        </el-radio-group>
+      </div>
+      <div class="filter-stats">
+        <span class="stat-chip"><span class="stat-dot is-idle" />空闲 {{ deviceStats.idle }}</span>
+        <span class="stat-chip"><span class="stat-dot is-busy" />运行中 {{ deviceStats.busy }}</span>
+        <span class="stat-chip"><span class="stat-dot is-issue" />离线/异常 {{ deviceStats.issue }}</span>
+        <el-button v-if="hasActiveFilter" link type="primary" @click="resetFilters">重置</el-button>
       </div>
     </div>
 
     <el-alert v-if="loadError" type="error" :title="loadError" show-icon :closable="false" class="device-load-error" />
 
-    <!-- 空状态 -->
-    <el-empty
-      v-if="!loading && !loadError && devices.length === 0"
-      description="暂无设备，请点击「一键同步物理设备」按钮"
-      :image-size="120"
-    />
-
-    <!-- 设备卡片网格 -->
-    <el-row :gutter="12" class="device-grid" v-else>
-      <el-col
-        v-for="device in devices"
-        :key="device.serial"
-        :xs="24"
-        :sm="12"
-        :md="12"
-        :lg="8"
-        :xl="6"
-        class="device-grid-item"
+    <div class="device-grid-scroll" v-loading="loading && devices.length === 0">
+      <el-empty
+        v-if="!loading && !loadError && devices.length === 0"
+        description="暂无设备，请点击右上角「同步物理设备」按钮"
+        :image-size="110"
+        class="device-empty ad-surface"
+      />
+      <el-empty
+        v-else-if="!loading && !loadError && filteredDevices.length === 0"
+        description="没有符合当前筛选条件的设备"
+        :image-size="96"
+        class="device-empty ad-surface"
       >
-        <el-card class="device-card" shadow="never">
-          <!-- Header -->
+        <el-button link type="primary" @click="resetFilters">重置筛选</el-button>
+      </el-empty>
+
+      <div v-else class="device-grid">
+        <el-card
+          v-for="device in filteredDevices"
+          :key="device.serial"
+          class="device-card"
+          shadow="never"
+        >
           <template #header>
             <div class="card-header">
               <div class="card-header-left">
@@ -603,7 +675,6 @@ onBeforeUnmount(() => {
             </div>
           </template>
 
-          <!-- Body -->
           <div class="card-body">
             <div class="info-row">
               <span class="info-label">手机厂商</span>
@@ -626,7 +697,6 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <!-- Footer -->
           <div class="card-footer">
             <el-button v-if="!isAppDevice(device)" link :icon="Picture" @click="handleScreenshot(device)" :disabled="!device.host_control_available">查看屏幕</el-button>
             <el-button v-if="!isAppDevice(device) && device.status === 'BUSY'" link type="danger" :loading="stopLoadingSerial === device.serial" @click="handleStopExecution(device)">终止执行</el-button>
@@ -645,8 +715,8 @@ onBeforeUnmount(() => {
             </el-dropdown>
           </div>
         </el-card>
-      </el-col>
-    </el-row>
+      </div>
+    </div>
 
     <!-- 快照弹窗 -->
     <el-dialog
@@ -690,8 +760,8 @@ onBeforeUnmount(() => {
         </template>
       </template>
     </el-dialog>
-
   </div>
+
   <el-dialog :model-value="!!bindingDevice" title="绑定同一台手机" width="min(480px, 92vw)" @close="bindingDevice = null">
     <p>请确认两条记录属于同一台手机。绑定只合并展示，App 与 USB／WDA 状态独立判断。</p>
     <el-select v-model="bindingSerial" placeholder="选择同平台设备" clearable style="width: 100%">
@@ -710,71 +780,128 @@ onBeforeUnmount(() => {
 .device-center {
   padding: 16px;
   height: 100%;
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background: var(--ad-bg);
 }
 
-/* 工具栏 */
-.toolbar {
-  flex-wrap: wrap; gap: 12px;
+.filter-bar {
+  margin-bottom: 12px;
+  padding: 10px 14px;
   display: flex;
+  align-items: center;
   justify-content: space-between;
-  align-items: center;
-  margin-bottom: 16px;
-  padding: 0;
-  background: var(--ad-surface);
-  border-radius: 8px;
-
-}
-
-.toolbar-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.toolbar-actions {
   flex-wrap: wrap;
+  gap: 10px 16px;
+  flex-shrink: 0;
+}
+
+.filter-controls {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
 }
 
-.page-title {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 600;
-  color: var(--ad-text);
+.search-input {
+  width: 240px;
 }
 
-/* 设备卡片 */
+.filter-stats {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--ad-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stat-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.stat-dot.is-idle {
+  background: var(--ad-success);
+}
+
+.stat-dot.is-busy {
+  background: var(--ad-primary);
+}
+
+.stat-dot.is-issue {
+  background: var(--ad-muted);
+}
+
+.device-load-error {
+  margin-bottom: 12px;
+  flex-shrink: 0;
+}
+
+.device-grid-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.device-empty {
+  padding: 40px 16px;
+}
+
+/* 等高自适应卡片网格 */
 .device-grid {
-  min-width: 0;
-}
-
-.device-grid-item {
-  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+  align-items: stretch;
 }
 
 .device-card {
-  margin-bottom: 12px;
-  border-radius: 8px;
-
+  height: 100%;
+  margin-bottom: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--ad-panel-radius);
   overflow: hidden;
 }
 
-.device-card:hover { border-color: var(--ad-border); }
+.device-card:hover {
+  border-color: var(--ad-primary-light-5, #a3b5cc);
+}
+
+.device-card :deep(.el-card__header) {
+  padding: 12px 14px;
+}
+
+.device-card :deep(.el-card__body) {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 14px;
+}
 
 .card-header {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
+  gap: 10px;
 }
 
 .card-header-tags {
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 4px;
   flex-shrink: 0;
 }
@@ -790,7 +917,11 @@ onBeforeUnmount(() => {
 
 /* 展示模式 */
 .device-name-display {
-  border: 0; background: transparent; text-align: left; font: inherit; max-width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -806,11 +937,11 @@ onBeforeUnmount(() => {
 }
 
 .device-name-display:hover .edit-icon {
-  opacity: 1;
+  color: var(--ad-primary);
 }
 
 .device-title {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--ad-text);
   overflow: hidden;
@@ -819,20 +950,17 @@ onBeforeUnmount(() => {
 }
 
 .edit-icon {
-  opacity: 1;
   color: var(--ad-muted);
   flex-shrink: 0;
-  transition: opacity 0.2s, color 0.2s;
-}
-
-.edit-icon:hover {
-  color: var(--ad-primary);
+  transition: color 0.2s;
 }
 
 .device-model-sub {
   font-size: 12px;
   color: var(--ad-muted);
-  padding-left: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 编辑模式 */
@@ -846,15 +974,16 @@ onBeforeUnmount(() => {
 
 /* 卡片 Body */
 .card-body {
-  padding: 4px 0 8px;
+  padding: 0 0 10px;
 }
 
 .info-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 4px 0;
-  border-bottom: 1px solid var(--ad-border);
+  gap: 12px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--el-border-color-lighter);
 }
 
 .info-row:last-child {
@@ -868,7 +997,7 @@ onBeforeUnmount(() => {
 }
 
 .info-value {
-  font-size: 13px;
+  font-size: 12px;
   color: var(--ad-text);
   font-weight: 500;
   text-align: right;
@@ -878,7 +1007,7 @@ onBeforeUnmount(() => {
   font-family: 'SF Mono', 'Menlo', 'Monaco', monospace;
   font-size: 12px;
   color: var(--ad-muted);
-  max-width: 65%;
+  max-width: 68%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -886,40 +1015,31 @@ onBeforeUnmount(() => {
 
 .ios-hint {
   margin-top: 8px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--ad-warning-soft);
   font-size: 12px;
-  color: var(--ad-muted);
-  line-height: 1.4;
-}
-
-.ios-hint.down {
   color: var(--ad-warning);
-  font-weight: 500;
+  line-height: 1.45;
 }
 
 /* 卡片 Footer */
 .card-footer {
+  margin-top: auto;
   display: flex;
-  justify-content: space-between;
-  gap: 2px;
-  flex-wrap: nowrap;
-  padding-top: 12px;
+  align-items: center;
+  gap: 12px;
+  padding-top: 10px;
   border-top: 1px solid var(--ad-border);
   min-width: 0;
 }
 
 .card-footer .el-button {
-  justify-content: center;
   margin-left: 0;
   min-width: 0;
-  padding: 0 2px;
+  padding: 0;
   font-size: 12px;
   white-space: nowrap;
-}
-
-.card-footer :deep(.el-popconfirm__reference-wrapper) {
-  display: flex;
-  flex: 1 1 0;
-  min-width: 0;
 }
 
 .card-footer :deep(.el-button > span) {
@@ -932,23 +1052,29 @@ onBeforeUnmount(() => {
 }
 
 .card-footer :deep(.el-icon + span) {
-  margin-left: 2px;
+  margin-left: 4px;
 }
 
-@media (max-width: 480px) {
+.card-footer .el-dropdown {
+  margin-left: auto;
+}
+
+@media (max-width: 760px) {
   .device-center {
     padding: 12px;
   }
 
-  .toolbar {
-  flex-wrap: wrap; gap: 12px;
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 12px;
+  .filter-bar {
+    align-items: stretch;
   }
 
-  .device-grid-item {
-    min-width: 0;
+  .filter-controls,
+  .search-input {
+    width: 100%;
+  }
+
+  .device-grid {
+    grid-template-columns: 1fr;
   }
 }
 
@@ -1115,6 +1241,4 @@ onBeforeUnmount(() => {
   margin-left: 0;
   min-width: 0;
 }
-.device-load-error { margin-bottom: 12px; }
-.card-footer .el-dropdown { margin-left: auto; }
 </style>

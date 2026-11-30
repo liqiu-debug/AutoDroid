@@ -1,10 +1,11 @@
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import dayjs from 'dayjs'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { CirclePlus, Refresh, Search, User, Lock, Message } from '@element-plus/icons-vue'
 import api from '@/api'
 import { useUserStore } from '@/stores/useUserStore'
+import PageHeader from '@/components/PageHeader.vue'
 
 const userStore = useUserStore()
 
@@ -13,6 +14,7 @@ const savingRegistration = ref(false)
 const creating = ref(false)
 const createDialogVisible = ref(false)
 const searchKeyword = ref('')
+const statusFilter = ref('all')
 const allowRegistration = ref(true)
 const users = ref([])
 const createFormRef = ref(null)
@@ -32,13 +34,19 @@ const createRules = {
   ],
 }
 
-const formatDate = (value) => {
-  return value ? dayjs(value).format('YYYY-MM-DD HH:mm') : '-'
-}
+const activeUserCount = computed(() => users.value.filter(item => item.is_active).length)
 
-const isCurrentUser = (row) => {
-  return row.id === userStore.userInfo?.id
-}
+const filteredUsers = computed(() => {
+  if (statusFilter.value === 'active') return users.value.filter(item => item.is_active)
+  if (statusFilter.value === 'inactive') return users.value.filter(item => !item.is_active)
+  return users.value
+})
+
+const hasActiveFilter = computed(() => Boolean(searchKeyword.value.trim()) || statusFilter.value !== 'all')
+
+const formatDate = (value) => (value ? dayjs(value).format('YYYY-MM-DD HH:mm') : '—')
+
+const isCurrentUser = (row) => row.id === userStore.userInfo?.id
 
 const loadRegistrationSettings = async () => {
   const res = await api.getAdminRegistrationSettings()
@@ -66,11 +74,19 @@ const loadData = async () => {
   }
 }
 
+const resetFilters = async () => {
+  statusFilter.value = 'all'
+  if (searchKeyword.value.trim()) {
+    searchKeyword.value = ''
+    await loadUsers()
+  }
+}
+
 const handleRegistrationChange = async (value) => {
   savingRegistration.value = true
   try {
     await api.updateAdminRegistrationSettings(value)
-    ElMessage.success('注册开关已更新')
+    ElMessage.success(value ? '已开启公开注册' : '已关闭公开注册')
   } catch (error) {
     allowRegistration.value = !value
     ElMessage.error(error.response?.data?.detail || '更新注册开关失败')
@@ -128,7 +144,7 @@ const handleToggleStatus = async (row) => {
       cancelButtonText: '取消',
       type: 'warning',
     })
-  } catch (error) {
+  } catch {
     return
   }
 
@@ -146,25 +162,28 @@ onMounted(loadData)
 
 <template>
   <div class="admin-page ad-page" v-loading="loading">
-    <div class="page-header ad-page-header">
-      <h2>用户管理</h2>
-      <div class="header-actions">
+    <PageHeader title="用户管理">
+      <template #meta>
+        <el-tag type="info" size="small" effect="plain">
+          共 {{ users.length }} 人 · 启用 {{ activeUserCount }}
+        </el-tag>
+      </template>
+      <template #actions>
         <el-button :icon="Refresh" @click="loadData">刷新</el-button>
         <el-button type="primary" :icon="CirclePlus" @click="openCreateDialog">新增用户</el-button>
-      </div>
-    </div>
+      </template>
+    </PageHeader>
 
-    <section class="settings-panel">
+    <section class="settings-panel ad-surface">
       <div class="setting-row">
-        <div>
+        <div class="setting-copy">
           <div class="setting-title">允许公开注册</div>
-          <div class="setting-value">{{ allowRegistration ? '已开启' : '已关闭' }}</div>
+          <div class="setting-desc">开启后登录页开放自助注册；关闭后仅管理员可创建账号。</div>
         </div>
         <el-switch
           v-model="allowRegistration"
           :loading="savingRegistration"
-          active-text="开启"
-          inactive-text="关闭"
+          aria-label="允许公开注册"
           @change="handleRegistrationChange"
         />
       </div>
@@ -172,59 +191,81 @@ onMounted(loadData)
 
     <section class="table-panel ad-surface">
       <div class="table-toolbar ad-toolbar">
-        <el-input
-          v-model="searchKeyword"
-          placeholder="搜索用户名或姓名"
-          clearable
-          class="search-input"
-          :prefix-icon="Search"
-          @keyup.enter="loadUsers"
-          @clear="loadUsers"
-        />
-        <el-button :icon="Search" @click="loadUsers">搜索</el-button>
+        <div class="toolbar-left">
+          <el-input
+            v-model="searchKeyword"
+            placeholder="搜索用户名或姓名"
+            clearable
+            class="search-input"
+            :prefix-icon="Search"
+            @keyup.enter="loadUsers"
+            @clear="loadUsers"
+          />
+          <el-button :icon="Search" @click="loadUsers">搜索</el-button>
+          <el-radio-group v-model="statusFilter" size="small">
+            <el-radio-button value="all">全部</el-radio-button>
+            <el-radio-button value="active">启用</el-radio-button>
+            <el-radio-button value="inactive">停用</el-radio-button>
+          </el-radio-group>
+        </div>
+        <div class="toolbar-right">
+          <span class="ad-metadata">显示 {{ filteredUsers.length }} 条</span>
+          <el-button v-if="hasActiveFilter" link type="primary" @click="resetFilters">重置</el-button>
+        </div>
       </div>
 
-      <el-table :data="users" row-key="id" height="100%" class="user-table ad-table">
-        <el-table-column label="用户名" prop="username" min-width="160">
-          <template #default="{ row }">
-            <div class="user-cell">
-              <span>{{ row.username }}</span>
-              <el-tag v-if="isCurrentUser(row)" size="small" type="info" effect="plain">当前账号</el-tag>
-            </div>
+      <div class="table-wrap">
+        <el-table :data="filteredUsers" row-key="id" height="100%" class="user-table ad-table">
+          <el-table-column label="用户名" prop="username" min-width="180">
+            <template #default="{ row }">
+              <div class="user-cell">
+                <span class="username-text">{{ row.username }}</span>
+                <el-tag v-if="isCurrentUser(row)" size="small" type="info" effect="plain">当前账号</el-tag>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="姓名" prop="full_name" min-width="140">
+            <template #default="{ row }">{{ row.full_name || '—' }}</template>
+          </el-table-column>
+          <el-table-column label="邮箱" prop="email" min-width="180" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.email || '—' }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="100" align="center">
+            <template #default="{ row }">
+              <el-tag :type="row.is_active ? 'success' : 'info'" size="small" effect="plain">
+                {{ row.is_active ? '启用' : '停用' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="创建时间" width="160" align="center">
+            <template #default="{ row }">
+              <span class="tabular-date">{{ formatDate(row.created_at) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="100" align="center" fixed="right">
+            <template #default="{ row }">
+              <el-button
+                link
+                :type="row.is_active ? 'danger' : 'primary'"
+                :disabled="isCurrentUser(row) && row.is_active"
+                @click="handleToggleStatus(row)"
+              >
+                {{ row.is_active ? '停用' : '恢复' }}
+              </el-button>
+            </template>
+          </el-table-column>
+          <template #empty>
+            <el-empty :description="hasActiveFilter ? '未找到匹配的用户' : '暂无用户记录'" :image-size="72">
+              <el-button v-if="hasActiveFilter" link type="primary" @click="resetFilters">重置筛选</el-button>
+              <el-button v-else type="primary" @click="openCreateDialog">新增用户</el-button>
+            </el-empty>
           </template>
-        </el-table-column>
-        <el-table-column label="姓名" prop="full_name" min-width="120">
-          <template #default="{ row }">{{ row.full_name || '-' }}</template>
-        </el-table-column>
-        <el-table-column label="邮箱" prop="email" min-width="120">
-          <template #default="{ row }">{{ row.email || '-' }}</template>
-        </el-table-column>
-        <el-table-column label="状态" width="110">
-          <template #default="{ row }">
-            <el-tag :type="row.is_active ? 'success' : 'info'" effect="plain">
-              {{ row.is_active ? '启用' : '停用' }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="创建时间" width="155">
-          <template #default="{ row }">{{ formatDate(row.created_at) }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="120" fixed="right">
-          <template #default="{ row }">
-            <el-button
-              link
-              :type="row.is_active ? 'danger' : 'primary'"
-              :disabled="isCurrentUser(row) && row.is_active"
-              @click="handleToggleStatus(row)"
-            >
-              {{ row.is_active ? '停用' : '恢复' }}
-            </el-button>
-          </template>
-        </el-table-column>
-      </el-table>
+        </el-table>
+      </div>
     </section>
 
-    <el-dialog class="ad-dialog"
+    <el-dialog
+      class="ad-dialog"
       v-model="createDialogVisible"
       title="新增用户"
       width="min(460px, calc(100vw - 32px))"
@@ -268,36 +309,10 @@ onMounted(loadData)
   background: var(--ad-bg);
 }
 
-.page-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 16px;
-}
-
-.page-header h2 {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 600;
-  color: var(--ad-text);
-}
-
-.header-actions {
-  display: flex;
-  gap: 10px;
-}
-
-.settings-panel,
-.table-panel {
-  border: 1px solid var(--ad-border);
-  border-radius: var(--ad-panel-radius);
-  background: var(--ad-surface);
-}
-
 .settings-panel {
-  margin-bottom: 16px;
+  margin-bottom: 12px;
   padding: 12px 16px;
+  flex-shrink: 0;
 }
 
 .setting-row {
@@ -307,16 +322,21 @@ onMounted(loadData)
   gap: 16px;
 }
 
+.setting-copy {
+  min-width: 0;
+}
+
 .setting-title {
   font-size: 13px;
   font-weight: 600;
   color: var(--ad-text);
 }
 
-.setting-value {
-  margin-top: 4px;
-  font-size: 13px;
-  color: var(--ad-text);
+.setting-desc {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--ad-muted);
+  line-height: 1.45;
 }
 
 .table-panel {
@@ -324,23 +344,35 @@ onMounted(loadData)
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 16px;
+  padding: 12px 16px;
 }
 
 .table-toolbar {
+  margin-bottom: 10px;
+  min-height: 36px;
+  flex-shrink: 0;
+}
+
+.toolbar-left,
+.toolbar-right {
   display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  margin-bottom: 12px;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .search-input {
-  width: 260px;
+  width: 240px;
+}
+
+.table-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .user-table {
-  flex: 1;
-  min-height: 0;
+  width: 100%;
 }
 
 .user-cell {
@@ -348,24 +380,46 @@ onMounted(loadData)
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex-wrap: wrap;
 }
 
-@media (max-width: 720px) {
+.username-text {
+  font-weight: 500;
+  color: var(--ad-text);
+}
+
+.tabular-date {
+  color: var(--ad-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 760px) {
   .admin-page {
-    padding: 16px;
+    padding: 12px;
+    overflow: auto;
   }
 
-  .page-header,
   .setting-row,
   .table-toolbar {
     align-items: stretch;
     flex-direction: column;
   }
 
-  .header-actions,
+  .toolbar-left,
+  .toolbar-right,
   .search-input {
     width: 100%;
   }
+
+  .table-panel {
+    overflow: auto;
+    flex-shrink: 0;
+    min-height: 280px;
+  }
+
+  .setting-title,
+  .setting-desc {
+    font-size: 14px;
+  }
 }
-@media(max-width:760px){.header-actions{flex-wrap:wrap}.page-header h2{font-size:20px}.page-desc,.setting-value,.setting-title,.token-prefix,.token-plaintext{font-size:14px}.token-display{align-items:stretch;flex-direction:column}.table-panel{overflow:auto;flex-shrink:0;min-height:260px}.tokens-page,.admin-page{overflow:auto}.password-panel{padding:16px}.user-cell{flex-wrap:wrap}}
 </style>

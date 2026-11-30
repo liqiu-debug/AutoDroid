@@ -307,7 +307,7 @@ const fetchDetail = async () => {
 }
 
 const handleBack = () => {
-    router.back()
+    router.push('/execution/reports')
 }
 
 const viewStepPreview = (row) => {

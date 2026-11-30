@@ -246,6 +246,8 @@ export default {
         patch: (path, data) => api.patch(`/api-testing${path}`, data),
         delete: path => api.delete(`/api-testing${path}`),
         download: id => api.get(`/api-testing/runs/${id}/download`, { responseType: 'blob' }),
+        batchDeleteRuns: runIds => api.post('/api-testing/runs/batch-delete', { run_ids: runIds }),
+        rerunRun: (id, data = {}) => api.post(`/api-testing/runs/${id}/rerun`, data),
     },
     // Auth
     // options.server: 客户端（桌面引擎）模式下的上游服务器地址，随 X-AutoDroid-Server
@@ -491,8 +493,8 @@ export default {
     },
 
     // Reports
-    getReports(params) {
-        return api.get('/reports/executions', { params })
+    getReports(params, config = {}) {
+        return api.get('/reports/executions', { params, ...config })
     },
     getReport(id) {
         return api.get(`/reports/executions/${id}`)
@@ -610,6 +612,12 @@ export default {
     deleteFastbotTask(id) {
         return api.delete(`/fastbot/tasks/${id}`)
     },
+    batchDeleteFastbotTasks(taskIds) {
+        return api.post('/fastbot/tasks/batch-delete', { task_ids: taskIds })
+    },
+    stopFastbotTask(taskId) {
+        return api.post(`/fastbot/tasks/${taskId}/stop`)
+    },
     runFastbot(data) {
         return api.post('/fastbot/run', data)
     },
@@ -695,6 +703,9 @@ export default {
     },
     deleteCompatibilityRun(id) {
         return api.delete(`/compatibility/runs/${id}`)
+    },
+    batchDeleteCompatibilityRuns(runIds) {
+        return api.post('/compatibility/runs/batch-delete', { run_ids: runIds })
     },
     cancelCompatibilityRun(id) {
         return api.post(`/compatibility/runs/${id}/cancel`)

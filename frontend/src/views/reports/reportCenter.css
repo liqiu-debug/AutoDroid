@@ -1,0 +1,131 @@
+/* 报告中心 5 个 Tab 共享样式（ReportList.vue & api-testing/RunList.vue 共用） */
+
+.report-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    min-height: 36px;
+    margin-bottom: 10px;
+    flex-shrink: 0;
+}
+
+.report-toolbar .left-filters {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+.report-toolbar .right-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.report-toolbar .search-input {
+    width: 240px;
+}
+
+.report-table-wrap {
+    flex: 1;
+    height: 0;
+    min-height: 0;
+    overflow: hidden;
+}
+
+/* 锁定 5 个 Tab 统一表头高度 40px、禁止折行，统一表体行密度与字体 */
+.report-table-unified {
+    width: 100%;
+}
+
+.report-table-unified :deep(thead tr) {
+    height: 40px;
+}
+
+.report-table-unified :deep(thead th.el-table__cell) {
+    height: 40px;
+    padding: 0;
+    font-size: 12px;
+    font-weight: 500;
+    vertical-align: middle;
+}
+
+.report-table-unified :deep(thead th.el-table__cell .cell) {
+    line-height: 40px;
+    white-space: nowrap;
+}
+
+.report-table-unified :deep(tbody td.el-table__cell) {
+    padding: 8px 0;
+    height: auto;
+    font-size: 12px;
+    vertical-align: middle;
+}
+
+.report-table-unified :deep(tbody td.el-table__cell .cell) {
+    line-height: 1.45;
+}
+
+.report-num {
+    font-variant-numeric: tabular-nums;
+}
+
+.report-row-actions {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    white-space: nowrap;
+}
+
+.report-row-actions :deep(.el-dropdown) {
+    display: inline-flex;
+    align-items: center;
+}
+
+.report-row-actions :deep(.el-button) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    vertical-align: middle;
+    margin: 0;
+}
+
+.report-row-actions :deep(.el-button + .el-button) {
+    margin-left: 0;
+}
+
+.report-pagination-footer {
+    padding-top: 12px;
+    display: flex;
+    justify-content: flex-end;
+    flex-shrink: 0;
+}
+
+@media (max-width: 1100px) {
+    .report-toolbar {
+        align-items: stretch;
+        gap: 8px;
+    }
+
+    .report-toolbar .left-filters {
+        flex: 1 1 100%;
+        gap: 8px;
+    }
+
+    .report-toolbar .search-input {
+        flex: 1 1 220px;
+        width: auto;
+    }
+
+    .report-pagination-footer {
+        max-width: 100%;
+        overflow-x: auto;
+        justify-content: flex-start;
+        padding-bottom: 2px;
+    }
+}

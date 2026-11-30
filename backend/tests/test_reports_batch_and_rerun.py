@@ -13,6 +13,7 @@ from sqlmodel import Session, SQLModel, create_engine, select
 from backend.api.reports import (
     BatchDeleteReportsRequest,
     batch_delete_reports,
+    delete_execution,
     get_report_detail,
     get_reports,
 )
@@ -136,3 +137,36 @@ class ReportsBatchAndRerunTests(unittest.TestCase):
                 session=self.session,
             )
         self.assertEqual(running_ctx.exception.status_code, 400)
+
+    def test_reports_filter_normalizes_fail_running_and_device_keyword(self):
+        e_err = TestExecution(
+            scenario_id=20,
+            scenario_name="支付流程",
+            status="ERROR",
+            device_info="Pixel 8 Pro",
+            start_time=datetime(2026, 11, 27, 11, 0, 0),
+        )
+        e_pend = TestExecution(
+            scenario_id=21,
+            scenario_name="下单流程",
+            status="PENDING",
+            device_info="iPhone 15",
+            start_time=datetime(2026, 11, 27, 11, 1, 0),
+        )
+        self.session.add_all([e_err, e_pend])
+        self.session.commit()
+        self.session.refresh(e_pend)
+
+        fail_res = get_reports(status="FAIL", session=self.session)
+        self.assertEqual([item.status for item in fail_res.items], ["ERROR"])
+
+        running_res = get_reports(status="RUNNING", session=self.session)
+        self.assertEqual([item.status for item in running_res.items], ["PENDING"])
+
+        device_res = get_reports(keyword="Pixel 8", session=self.session)
+        self.assertEqual(device_res.total, 1)
+        self.assertEqual(device_res.items[0].scenario_name, "支付流程")
+
+        with self.assertRaises(HTTPException) as ctx:
+            delete_execution(e_pend.id, session=self.session)
+        self.assertEqual(ctx.exception.status_code, 400)

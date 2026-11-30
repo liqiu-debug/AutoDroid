@@ -71,3 +71,14 @@ test('the dashboard shows interface automation in its own block', () => {
   // API runs never carry WARNING, so the API trend omits that series.
   assert.match(dashboard, /buildTrendOption\(apiBlock\.value\?\.trend \|\| \[\], \{ includeWarning: false \}\)/)
 })
+
+test('the dashboard omits all device views and covers special tests, flaky risk, and schedules', () => {
+  assert.doesNotMatch(dashboard, /\/assets\/devices/)
+  assert.doesNotMatch(dashboard, /可用设备/)
+  assert.match(dashboard, /special_tests/)
+  assert.match(dashboard, /智能探索 \/ 流畅度/)
+  assert.match(dashboard, /冷热启动/)
+  assert.match(dashboard, /视觉兼容性/)
+  assert.match(dashboard, /FlakyAnalysisDrawer/)
+  assert.match(dashboard, /formatted_schedule/)
+})

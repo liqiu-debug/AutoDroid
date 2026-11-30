@@ -892,6 +892,109 @@ class ApiTestingApiTests(unittest.TestCase):
         finally:
             raw.close()
 
+    def test_runs_filter_batch_delete_and_rerun(self):
+        scenario, interface = self.scenario()
+        with Session(self.engine) as session:
+            env = Environment(name="测试环境")
+            deleted_env = Environment(name="已删环境")
+            other = User(username="bob", hashed_password="unused", role="user")
+            session.add_all([env, deleted_env, other])
+            session.commit()
+            session.refresh(env)
+            session.refresh(deleted_env)
+            session.refresh(other)
+
+            r_fail = ApiRun(
+                id="run-fail", scenario_id=scenario["id"], scenario_name=scenario["name"],
+                env_id=env.id, env_name=env.name, executor_id=self.user.id, status="FAIL",
+            )
+            r_err = ApiRun(
+                id="run-err", scenario_id=scenario["id"], scenario_name=scenario["name"],
+                env_id=env.id, env_name=env.name, executor_id=other.id, status="ERROR",
+            )
+            r_queued = ApiRun(
+                id="run-queued", scenario_id=scenario["id"], scenario_name=scenario["name"],
+                env_id=env.id, env_name=env.name, executor_id=other.id, status="QUEUED",
+            )
+            r_pending_notify = ApiRun(
+                id="run-notify", scenario_id=scenario["id"], scenario_name=scenario["name"],
+                env_id=env.id, env_name=env.name, executor_id=other.id, status="PASS",
+                notification_status="PENDING",
+            )
+            session.add_all([r_fail, r_err, r_queued, r_pending_notify])
+            session.add(ApiStepResult(run_id="run-fail", step_id="s1", position=0, name="step1", status="FAIL"))
+            session.commit()
+            env_id = env.id
+            deleted_env_id = deleted_env.id
+            other_id = other.id
+
+        fail_list = self.call("get", "/runs", params={"status": "FAIL"}).json()
+        self.assertEqual({item["id"] for item in fail_list["items"]}, {"run-fail", "run-err"})
+
+        running_list = self.call("get", "/runs", params={"status": "RUNNING"}).json()
+        self.assertEqual({item["id"] for item in running_list["items"]}, {"run-queued"})
+
+        # 非管理员无权删他人运行记录，也无法删运行中/待通知记录
+        with Session(self.engine) as session:
+            other_user = session.get(User, other_id)
+            session.expunge(other_user)
+        self.app.dependency_overrides[get_current_active_user] = lambda: other_user
+        try:
+            res_forbidden = self.call("post", "/runs/batch-delete", json={"run_ids": ["run-fail", "run-queued"]})
+            self.assertEqual(res_forbidden.status_code, 400)
+            res_only_forbidden = self.call("post", "/runs/batch-delete", json={"run_ids": ["run-fail"]})
+            self.assertEqual(res_only_forbidden.status_code, 403)
+        finally:
+            self.app.dependency_overrides[get_current_active_user] = lambda: self.user
+
+        # 管理员批量删除：删掉 run-fail + run-err，跳过运行中与待通知
+        batch_res = self.call(
+            "post",
+            "/runs/batch-delete",
+            json={"run_ids": ["run-fail", "run-err", "run-queued", "run-notify"]},
+        )
+        self.assertEqual(batch_res.status_code, 200, batch_res.text)
+        body = batch_res.json()
+        self.assertEqual(body["deleted_count"], 2)
+        self.assertEqual(body["skipped_running_count"], 2)
+
+        # 一键重跑沿用原环境
+        with Session(self.engine) as session:
+            session.add(
+                ApiRun(
+                    id="run-rerun-src", scenario_id=scenario["id"], scenario_name=scenario["name"],
+                    env_id=env_id, env_name="测试环境", executor_id=self.user.id, status="PASS",
+                )
+            )
+            session.add(
+                ApiRun(
+                    id="run-rerun-deleted-env", scenario_id=scenario["id"], scenario_name=scenario["name"],
+                    env_id=deleted_env_id, env_name="已删环境", executor_id=self.user.id, status="PASS",
+                )
+            )
+            session.add(
+                ApiRun(
+                    id="run-rerun-missing-scenario", scenario_id=999999, scenario_name="已删场景",
+                    env_id=env_id, env_name="测试环境", executor_id=self.user.id, status="PASS",
+                )
+            )
+            session.delete(session.get(Environment, deleted_env_id))
+            session.commit()
+
+        rerun_res = self.call("post", "/runs/run-rerun-src/rerun")
+        self.assertEqual(rerun_res.status_code, 202, rerun_res.text)
+        self.assertEqual(rerun_res.json()["env_id"], env_id)
+        self.assertEqual(rerun_res.json()["scenario_id"], scenario["id"])
+
+        # 原环境被删时回退到场景默认环境（此处 scenario.env_id 为 None）
+        fallback_res = self.call("post", "/runs/run-rerun-deleted-env/rerun")
+        self.assertEqual(fallback_res.status_code, 202, fallback_res.text)
+        self.assertIsNone(fallback_res.json()["env_id"])
+
+        # 场景已被删除则返回 404
+        missing_res = self.call("post", "/runs/run-rerun-missing-scenario/rerun")
+        self.assertEqual(missing_res.status_code, 404)
+
 
 class NotificationTests(unittest.TestCase):
     def test_all_notification_clients_ignore_malformed_proxy_environment(self):

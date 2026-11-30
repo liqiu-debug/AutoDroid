@@ -162,5 +162,13 @@ const handleSubmit = async () => {
   gap: 12px;
   margin-top: 8px;
 }
-@media(max-width:760px){.header-actions{flex-wrap:wrap}.page-header h2{font-size:20px}.page-desc,.setting-value,.setting-title,.token-prefix,.token-plaintext{font-size:14px}.token-display{align-items:stretch;flex-direction:column}.table-panel{overflow:auto;flex-shrink:0;min-height:260px}.tokens-page,.admin-page{overflow:auto}.password-panel{padding:16px}.user-cell{flex-wrap:wrap}}
+@media (max-width: 760px) {
+  .account-page {
+    padding: 12px;
+  }
+
+  .password-panel {
+    padding: 16px;
+  }
+}
 </style>

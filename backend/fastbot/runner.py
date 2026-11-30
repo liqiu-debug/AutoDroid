@@ -56,6 +56,17 @@ async def _await_task_group(tasks: List[asyncio.Task], timeout: float, label: st
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+async def _kill_remote_monkey(device_serial: str) -> None:
+    try:
+        await _adb_shell(
+            device_serial,
+            "pkill -f com.android.commands.monkey.Monkey 2>/dev/null || true",
+            timeout=5,
+        )
+    except Exception as exc:
+        logger.warning(f"终止设备端 Monkey 进程失败（已忽略）: {exc}")
+
+
 async def run_fastbot_task(
     device_serial: str,
     package_name: str,
@@ -75,6 +86,7 @@ async def run_fastbot_task(
     report_dir_override: Optional[str] = None,
     report_run_id: Optional[str] = None,
     crash_event_sink=None,
+    cancel_event: Optional[asyncio.Event] = None,
 ) -> Dict:
     """
     主执行函数：启动 Monkey 主进程 + 性能/崩溃监控子协程。
@@ -95,6 +107,7 @@ async def run_fastbot_task(
     crash_events: List[Dict] = []
     stop_event = asyncio.Event()
     abort_event = asyncio.Event()
+    cancelled = False
     should_abort = not ignore_crashes
     perfetto_state: Optional[PerfettoSessionState] = None
     continuous_perfetto_state: Optional[PerfettoSessionState] = None
@@ -198,36 +211,50 @@ async def run_fastbot_task(
     monitor_tasks.append(logcat_task)
 
     try:
-        monkey_proc = await asyncio.create_subprocess_shell(
-            f"adb -s {device_serial} shell \"{monkey_cmd}\"",
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
+        if cancel_event is not None and cancel_event.is_set():
+            cancelled = True
+            logger.info("收到用户中止指令，跳过启动 Monkey 进程")
+        else:
+            monkey_proc = await asyncio.create_subprocess_shell(
+                f"adb -s {device_serial} shell \"{monkey_cmd}\"",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
 
-        monkey_comm = asyncio.create_task(monkey_proc.communicate())
-        abort_wait = asyncio.create_task(abort_event.wait())
+            monkey_comm = asyncio.create_task(monkey_proc.communicate())
+            abort_wait = asyncio.create_task(abort_event.wait())
+            wait_tasks = {monkey_comm, abort_wait}
+            cancel_wait = asyncio.create_task(cancel_event.wait()) if cancel_event is not None else None
+            if cancel_wait is not None:
+                wait_tasks.add(cancel_wait)
 
-        done, pending = await asyncio.wait(
-            {monkey_comm, abort_wait},
-            timeout=duration + 60,
-            return_when=asyncio.FIRST_COMPLETED,
-        )
+            done, pending = await asyncio.wait(
+                wait_tasks,
+                timeout=duration + 60,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
 
-        if abort_wait in done:
-            logger.warning("检测到崩溃且容错策略为立即停止，正在终止 Monkey 进程")
-            monkey_proc.terminate()
-            try:
-                await asyncio.wait_for(monkey_proc.wait(), timeout=5)
-            except asyncio.TimeoutError:
-                monkey_proc.kill()
-            monkey_comm.cancel()
-        elif monkey_comm not in done:
-            await _terminate_subprocess(monkey_proc)
-            logger.warning("Monkey 进程超时，已强制终止")
-            monkey_comm.cancel()
+            if cancel_wait is not None and cancel_wait in done:
+                cancelled = True
+                logger.info("收到用户中止指令，正在终止 Fastbot 任务")
+                await _terminate_subprocess(monkey_proc)
+                await _kill_remote_monkey(device_serial)
+                monkey_comm.cancel()
+            elif abort_wait in done:
+                logger.warning("检测到崩溃且容错策略为立即停止，正在终止 Monkey 进程")
+                monkey_proc.terminate()
+                try:
+                    await asyncio.wait_for(monkey_proc.wait(), timeout=5)
+                except asyncio.TimeoutError:
+                    monkey_proc.kill()
+                monkey_comm.cancel()
+            elif monkey_comm not in done:
+                await _terminate_subprocess(monkey_proc)
+                logger.warning("Monkey 进程超时，已强制终止")
+                monkey_comm.cancel()
 
-        for t in pending:
-            t.cancel()
+            for t in pending:
+                t.cancel()
 
     finally:
         stop_event.set()
@@ -257,7 +284,7 @@ async def run_fastbot_task(
                     device_serial,
                     continuous_perfetto_state,
                     trace_artifacts,
-                    trigger_reason="TASK_COMPLETED",
+                    trigger_reason="TASK_ABORTED" if cancelled else "TASK_COMPLETED",
                 )
             except Exception as exc:
                 logger.warning(f"收集 Perfetto continuous trace 失败，已跳过: {exc}")
@@ -280,6 +307,8 @@ async def run_fastbot_task(
         perfetto_state=continuous_perfetto_state or perfetto_state,
     )
     summary["local_replay_enabled"] = bool(enable_local_replay)
+    if cancelled:
+        summary["aborted_by_user"] = True
 
     return {
         "performance_data": perf_data,
@@ -288,6 +317,7 @@ async def run_fastbot_task(
         "trace_artifacts": trace_artifacts,
         "crash_events": crash_events,
         "summary": summary,
+        "cancelled": cancelled,
     }
 
 

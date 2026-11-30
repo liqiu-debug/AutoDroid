@@ -1,7 +1,7 @@
 from datetime import datetime
-from typing import Optional
+from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel
 from fastapi.responses import HTMLResponse
 from sqlalchemy import update
@@ -698,6 +698,14 @@ def close_debug(debug_id: str, user: User = Depends(get_current_active_user)):
     return {"ok": True}
 
 
+class BatchDeleteApiRunsRequest(BaseModel):
+    run_ids: List[str] = []
+
+
+class RerunApiRequest(BaseModel):
+    notify: bool = False
+
+
 @router.get("/runs")
 def list_runs(
     keyword: str = "",
@@ -711,12 +719,78 @@ def list_runs(
     if keyword:
         query = query.where(ApiRun.scenario_name.contains(keyword))
     if status:
-        query = query.where(ApiRun.status == status)
+        statuses = {item.strip().upper() for item in str(status).split(",") if item.strip()}
+        if statuses and "ALL" not in statuses:
+            if statuses == {"FAIL"}:
+                statuses = {"FAIL", "ERROR"}
+            elif statuses == {"RUNNING"}:
+                statuses = {"RUNNING", "QUEUED"}
+            query = query.where(ApiRun.status.in_(statuses))
     if scenario_id is not None:
         query = query.where(ApiRun.scenario_id == scenario_id)
     total = session.exec(select(func.count()).select_from(query.subquery())).one()
     rows = session.exec(query.order_by(ApiRun.created_at.desc()).offset(skip).limit(limit)).all()
     return {"total": total, "items": [{k: v for k, v in r.model_dump().items() if k != "snapshot"} for r in rows]}
+
+
+@router.post("/runs/batch-delete")
+def batch_delete_runs(
+    payload: BatchDeleteApiRunsRequest,
+    session: Session = Depends(get_session),
+    user: User = Depends(get_current_active_user),
+):
+    run_ids = list(dict.fromkeys(str(rid).strip() for rid in (payload.run_ids or []) if str(rid or "").strip()))
+    if not run_ids:
+        raise HTTPException(400, "请至少选择一条报告记录")
+    rows = session.exec(select(ApiRun).where(ApiRun.id.in_(run_ids))).all()
+    if not rows:
+        raise HTTPException(404, "未找到可删除的报告记录")
+
+    deletable = []
+    skipped_running = 0
+    skipped_forbidden = 0
+    for row in rows:
+        if row.status in service.ACTIVE or row.notification_status == "PENDING":
+            skipped_running += 1
+            continue
+        if user.role != "admin" and row.executor_id != user.id:
+            skipped_forbidden += 1
+            continue
+        deletable.append(row)
+
+    if not deletable:
+        if skipped_forbidden and not skipped_running:
+            raise HTTPException(403, "没有权限删除所选报告（仅执行人或管理员可删除）")
+        raise HTTPException(400, "所选报告均在运行中、待通知或无权删除")
+
+    deletable_ids = [row.id for row in deletable]
+    session.exec(delete(ApiStepResult).where(ApiStepResult.run_id.in_(deletable_ids)))
+    session.exec(delete(ApiRun).where(ApiRun.id.in_(deletable_ids)))
+    session.commit()
+    return {
+        "success": True,
+        "deleted_count": len(deletable),
+        "skipped_running_count": skipped_running,
+        "skipped_forbidden_count": skipped_forbidden,
+    }
+
+
+@router.post("/runs/{run_id}/rerun", status_code=202)
+def rerun_api_run(
+    run_id: str,
+    payload: Optional[RerunApiRequest] = Body(default=None),
+    session: Session = Depends(get_session),
+    user: User = Depends(get_current_active_user),
+):
+    orig = require(session, ApiRun, run_id)
+    scenario = session.get(ApiScenario, orig.scenario_id) if orig.scenario_id is not None else None
+    if not scenario:
+        raise HTTPException(404, "关联的接口场景已删除，无法重新运行")
+    env_id = orig.env_id
+    if env_id is not None and not session.get(Environment, env_id):
+        env_id = scenario.env_id
+    notify = bool(payload.notify) if payload is not None else False
+    return service.start_run(session, scenario, user, env_id, notify=notify, db_engine=session.get_bind())
 
 
 @router.get("/runs/{run_id}")

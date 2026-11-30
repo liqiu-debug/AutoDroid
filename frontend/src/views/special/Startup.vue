@@ -9,6 +9,7 @@ import { deviceNameFromRecord } from '@/utils/deviceName'
 import { runStatusTagType as statusTagType, runStatusLabel, deviceStatusLabel, deviceStatusTagType } from '@/utils/statusMeta'
 import { useClientApp } from '@/composables/useClientApp'
 import { createPollingLoop } from '@/utils/polling'
+import PageHeader from '@/components/PageHeader.vue'
 import {
     STARTUP_PROTOCOL_VERSION, STARTUP_UPGRADE_HINT, startupSubmissionForSession,
     startupPlatformLabel, startupModeLabel, startupExecutorLabel, startupDeviceReason,
@@ -267,14 +268,16 @@ onUnmounted(deactivatePage)
 <template>
     <div class="startup-page">
         <div class="content-wrapper">
+            <PageHeader title="冷热启动" class="startup-header">
+                <template #actions>
+                    <el-button :icon="Refresh" :disabled="formLocked" @click="refreshAll">刷新</el-button>
+                    <el-button type="primary" :icon="VideoPlay" :loading="submitting" :disabled="!capabilitiesReady || devicesLoading" @click="submit">{{ uncertainSubmission ? '确认提交结果' : '开始测试' }}</el-button>
+                </template>
+            </PageHeader>
             <el-card shadow="never" class="config-card">
                 <template #header>
                     <div class="card-header">
-                        <span class="card-title">冷热启动配置</span>
-                        <div class="header-actions">
-                            <el-button :icon="Refresh" :disabled="formLocked" @click="refreshAll">刷新</el-button>
-                            <el-button type="primary" :icon="VideoPlay" :loading="submitting" :disabled="!capabilitiesReady || devicesLoading" @click="submit">{{ uncertainSubmission ? '确认提交结果' : '开始测试' }}</el-button>
-                        </div>
+                        <span class="card-title">测试配置</span>
                     </div>
                 </template>
                 <el-alert v-if="capabilityError" :title="capabilityError" type="warning" :closable="false" class="collect-alert" />
@@ -487,17 +490,23 @@ onUnmounted(deactivatePage)
 .startup-page {
     flex: 1;
     height: 0;
+    padding: 16px;
+    box-sizing: border-box;
     overflow-y: auto;
     overflow-x: hidden;
     background: var(--ad-bg);
 }
 
 .content-wrapper {
-    min-height: calc(100% - 32px);
-    margin: 16px;
+    min-height: 100%;
+    margin: 0;
     display: flex;
     flex-direction: column;
     gap: 12px;
+}
+
+.startup-header {
+    margin-bottom: 0;
 }
 
 .config-card,

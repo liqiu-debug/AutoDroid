@@ -365,6 +365,8 @@ class FastbotTaskRead(BaseModel):
     client_instance_id: Optional[str] = None
     progress: Dict[str, Any] = Field(default_factory=dict)
     cancel_requested: bool = False
+    report_ready: bool = False
+    session_type: Optional[str] = None
     summary: Optional[Dict[str, Any]] = None
 
     class Config:
