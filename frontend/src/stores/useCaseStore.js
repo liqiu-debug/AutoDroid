@@ -40,7 +40,6 @@ const BY_TO_SELECTOR_TYPE = {
     name: 'text'
 }
 
-const SUPPORTED_PLATFORMS = ['android', 'ios']
 const CROSS_PLATFORM_ACTIONS = [
     'click',
     'input',
@@ -92,18 +91,6 @@ function defaultExecuteOnForAction(action) {
         return ['android', 'ios']
     }
     return ['android']
-}
-
-function normalizeExecuteOn(executeOn) {
-    const values = Array.isArray(executeOn) ? executeOn : ['android', 'ios']
-    const normalized = []
-    values.forEach((item) => {
-        const platform = String(item || '').trim().toLowerCase()
-        if (SUPPORTED_PLATFORMS.includes(platform) && !normalized.includes(platform)) {
-            normalized.push(platform)
-        }
-    })
-    return normalized.length ? normalized : ['android']
 }
 
 function normalizePlatformSelector(rawSelector) {
